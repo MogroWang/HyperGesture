@@ -24,11 +24,23 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Install platform and build-tools
-        run: sdkmanager "platforms;android-36" "build-tools;36.0.0" >/dev/null
+      # GitHub 托管的 ubuntu runner 已预装 Android SDK（platforms;android-36、build-tools;36.0.0、
+      # cmdline-tools）。不再使用 android-actions/setup-android@v3：该 action 在 runner 上
+      # 常因自带 sdkmanager 启动失败而让整个 job 挂掉，这里只补齐缺失组件并校验工具链。
+      - name: Ensure Android SDK components
+        run: |
+          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          export ANDROID_HOME="$SDK"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          if [ ! -d "$SDK/platforms/android-36" ] || [ ! -d "$SDK/build-tools/36.0.0" ]; then
+            echo "缺少 android-36 / build-tools 36.0.0，尝试用 sdkmanager 安装"
+            yes | sdkmanager "platforms;android-36" "build-tools;36.0.0" >/dev/null
+          fi
+          test -f "$SDK/platforms/android-36/android.jar"
+          for t in aapt2 d8 zipalign apksigner; do
+            test -x "$SDK/build-tools/36.0.0/$t" || { echo "缺少 $SDK/build-tools/36.0.0/$t"; exit 1; }
+          done
+          echo "Android SDK 就绪：$SDK"
 
       - name: Read version and decide channel
         id: meta

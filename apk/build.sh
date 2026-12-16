@@ -54,7 +54,11 @@ if [ ! -d "$SDK" ]; then
 fi
 PLATFORM="$SDK/platforms/android-$TARGET_SDK"
 [ -d "$PLATFORM" ] || PLATFORM="$(ls -d "$SDK"/platforms/android-* | sort -V | tail -1)"
-BT="$(ls -d "$SDK"/build-tools/* | sort -V | tail -1)"
+if [ -d "$SDK/build-tools/$TARGET_SDK.0.0" ]; then
+  BT="$SDK/build-tools/$TARGET_SDK.0.0"
+else
+  BT="$(ls -d "$SDK"/build-tools/* | sort -V | tail -1)"
+fi
 AJAR="$PLATFORM/android.jar"
 [ -f "$AJAR" ] || { echo "缺 android.jar：$AJAR" >&2; exit 1; }
 [ -f "$LIBX" ] || { echo "缺 $LIBX（libxposed API 102，只在编译期使用）" >&2; exit 1; }
