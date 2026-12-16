@@ -159,23 +159,26 @@ adb install -r out/HyperGesture.apk
 
 **CI**（`.github/workflows/build.yml`）：
 
-- push 到 `main`、PR、`workflow_dispatch`：安装 Android 36 平台与 build-tools 36、构建 APK、校验
-  `META-INF/xposed` 元数据、上传 artifact `HyperGesture-<version>`。
-- 推送 `v*` 标签：先校验标签与 `apk/version.properties` 一致；构建后从 `CHANGELOG.md` 抽取该版本说明，
-  创建 GitHub Release 并上传 `out/HyperGesture.apk`：版本号带 `-beta.N` 时为 **pre-Release**（`prerelease: true`），
-  正式版为 latest Release。
+- 所有触发都会构建 APK、校验 `META-INF/xposed` 元数据并上传 artifact `HyperGesture-<version>`。
+- **自动发布**：推送 `main`（或手动 `workflow_dispatch`）时，CI 读取 `apk/version.properties` 得到版本号 `X`：
+  - 若 GitHub 上还没有 `vX` 的 Release，就自动创建并推送标签 `vX`，从 `CHANGELOG.md` 抽取该版本说明，
+    创建 GitHub Release 并上传 `out/HyperGesture.apk`；
+  - 版本号含 `-beta.N` → **pre-Release**（`prerelease: true`，标题带「Beta 预发布」）；正式版 `x.y.z` →
+    正式 **Release**（`make_latest: true`）；
+  - 若 `vX` 的 Release 已存在（同一版本多次提交），只重新构建并上传 artifact，不覆盖已有 Release。
+- 也兼容手动推送 `v*` 标签：先校验标签与 `apk/version.properties` 一致再发布。
+- PR 只构建，不发布。同一版本发布后再提交代码不会重复发版；要发新版只需改 `apk/version.properties`
+  （和 `CHANGELOG.md`）并推到 `main`。
 - 签名：默认用仓库固定的调试密钥；在仓库 Secrets 配置 `RELEASE_KEYSTORE_BASE64`（Base64 编码的 keystore）、
   `RELEASE_KEYSTORE_PASSWORD`、可选 `RELEASE_KEY_ALIAS` 时自动改用 `--release` 签名。
 
-发布流程：
+发布流程（无需手动打标签）：
 
 ```bash
-# 1. 更新 apk/version.properties 与 CHANGELOG.md，提交
-git add -A && git commit -m "feat: ..."
-# 2. 打标签并推送（CI 自动构建并发布）
-git tag v1.0.0-beta.1
+# 1. 更新 apk/version.properties（beta 用 1.0.0-beta.2，正式版用 1.0.0）与 CHANGELOG.md
+git add -A && git commit -m "release: 1.0.0-beta.2"
+# 2. 推送 main，CI 自动判断版本号、打标签并发布 pre-Release 或 Release
 git push origin main
-git push origin v1.0.0-beta.1
 ```
 
 ## 安装与启用

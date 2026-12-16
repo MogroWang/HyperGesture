@@ -44,7 +44,7 @@ python3 tools/version.py code 1.0.0-beta.1
 | `brand/*.svg` | 设计稿原件（图形标、带文字标）；`tools/svg2vd.py` 生成 `res/drawable/logo_*.xml`、`ic_launcher_foreground.xml`（不要把生成物手改） |
 | `tools/gen_legacy_icons.js` | 可选：用 sharp 重新生成 `mipmap-*dpi` PNG（需要 `NODE_PATH` 指向已装 sharp 的目录） |
 | `tools/changelog.py` | 从 `CHANGELOG.md` 抽某版本发布说明，供 CI 写 Release body |
-| `.github/workflows/build.yml` | CI：push/PR 构建并上传 artifact；推送 `v*` 标签时按版本号发布 pre-Release（beta）或 Release |
+| `.github/workflows/build.yml` | CI：push/PR 构建并上传 artifact；push main 自动按版本号补打标签并发布 pre-Release（beta）或 Release（已有 Release 则跳过） |
 | `docs/VERIFICATION.md` | 真机验证记录（每次改动后追加一行/一节） |
 
 ## 三组 hook（全部在 `LauncherHooks.java`）
@@ -129,9 +129,10 @@ adb shell 'su -c "logcat -d -b crash -t 60" | grep FATAL
 
 - `apk/version.properties`：`version=1.0.0-beta.1`。`-beta.N`（N=1..8）→ versionCode = base+N；
   正式版 `x.y.z` → base+9（`tools/version.py`）。同版本 beta 永远小于正式版，可直接覆盖安装。
-- 发布步骤：改 `version.properties` → 在 `CHANGELOG.md` 顶部加 `## [x.y.z] - YYYY-MM-DD` 小节 → 提交 →
-  `git tag v<version> && git push origin main && git push origin v<version>`（CI 校验标签与版本一致后构建并发布；
-  beta 自动 `prerelease: true`，正式版 `make_latest: true`）。
+- 发布步骤：改 `version.properties` → 在 `CHANGELOG.md` 顶部加 `## [x.y.z] - YYYY-MM-DD` 小节 → 提交并
+  `git push origin main`。CI 自动读取版本号：GitHub 上还没有 `v<version>` 的 Release 时自动补打标签并发布
+  （`-beta.N` → pre-Release；`x.y.z` → 正式 Release）；同一版本重复推送只重建 artifact、不覆盖已有 Release。
+  也可手动推 `v<version>` 标签（须与 `version.properties` 一致）触发发布。
 - CI 签名：默认用仓库固定的调试密钥；仓库 Secrets 配置 `RELEASE_KEYSTORE_BASE64`（Base64 的 PKCS12/JKS）、
   `RELEASE_KEYSTORE_PASSWORD`、可选 `RELEASE_KEY_ALIAS` 时改用 `--release` 签名（`signing/release.jks` 临时写入，不入库）。
 
