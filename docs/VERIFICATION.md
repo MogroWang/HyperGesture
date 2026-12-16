@@ -108,4 +108,63 @@ UI: 变形拉伸 70%，分段按钮选中「自定义」
 `SettingsActivity` 冷启动、滚动、预设切换、滑块拖动、总开关切换均无崩溃；配色跟随 Monet（浅色为淡蓝紫），
 `M3E` 卡片、药丸开关、分段按钮、滑块与变形预览 Canvas 均正常渲染。
 
+---
+
+# 第二轮：品牌图标、iOS 26 / Liquid 预设、流体拖尾（2026-12-16 下午）
+
+## 9. 品牌图标
+
+- `tools/svg2vd.py` 从 `brand/*.svg` 生成 `logo_graphic.xml`（250 路径）、`logo_wordmark.xml`（251 路径）、
+  `ic_launcher_foreground.xml`（250 路径，108dp 画布内图形标高 54dp）；`mipmap-anydpi-v26/ic_launcher*.xml` 为
+  白底（`#FFFFFFFF`）+ 上述前景 + monochrome；`mipmap-*dpi/ic_launcher*.png`（48–192px）为传统兜底。
+- 重新安装并重启桌面后：桌面「HyperGesture」图标显示为白色圆角底 + 居中蓝色图形标（截图核对，大小与相邻图标协调）。
+- 设置页顶部显示带文字图标（图形 + HyperGesture 字标，白色圆角底板；「Hyper」为黑色字所以深浅色都垫白底），
+  「关于与诊断」卡片标题带 22dp 高的图形标；截图核对渲染正常。
+
+## 10. 预设 `iOS 26`（preset=4，`spring_profile=1`）
+
+设置页点「iOS 26」后 `hypergesture.xml`：
+
+```
+preset=4, spring_profile=1, morph_stretch=0.45, morph_lag=0.32, blur_scale=1.1,
+response_scale=1.0, damping_scale=1.0, damping_override=0.0
+```
+
+桌面进程日志（`配置已读取 … profile=1, stretch=0.45, lag=0.32, blur=1.1, springActive=true`）：
+
+```
+弹簧重调[com.miui.home] OPEN_FROM_HOME：centerX ζ 1.100→1.000 r 0.300→0.300;
+  Width ζ 1.100→1.000 r 0.300→0.320; Radius ζ 1.100→1.000 r 0.300→0.300; …
+弹簧重调[com.miui.home] CLOSE_TO_DRAG：centerX ζ 0.860→0.860 r 0.150→0.140;
+  RadiusRatio ζ 0.860→0.900 r 0.150→0.140; Radius ζ 0.860→0.900 r 0.150→0.140; …
+模糊重调[com.miui.home] getAppStateParams：120.000 → 132.000
+变形拉伸[com.miui.home] 进度 0.02 拉伸 0.14 拖尾 0.10 高度 804.753→876.449 圆角 52.746→59.084
+```
+
+（`变形拉伸` 那一行是在桌面当前页已有其图标的 App 上滑回桌面时出现；从图标不在当前页的 App 上滑回桌面不会创建
+`FloatingIconView2`，不会触发该 hook。）
+
+## 11. 预设 `Liquid`（preset=5，`spring_profile=2`）
+
+```
+shared_prefs: preset=5, spring_profile=2, morph_stretch=0.6, morph_lag=0.45, blur_scale=1.15
+模糊重调[com.miui.home] getAppStateParams：120.000 → 138.000
+弹簧重调[com.miui.home] CLOSE_TO_DRAG：centerX ζ 0.860→0.800 r 0.150→0.160;
+  Width ζ 0.860→0.800 r 0.150→0.160; Radius ζ 0.860→0.850 r 0.150→0.160; …
+模糊重调[com.miui.home] getAppMoveStateParams：103.165 → 118.640
+变形拉伸[com.miui.home] 进度 0.08 拉伸 0.36 拖尾 0.27 高度 757.319→953.601 圆角 53.646→69.653
+```
+
+- 慢速上滑中段截图（Liquid）：窗口以圆角卡片形态向图标收缩、背景壁纸处于模糊态、预览卡片内显示
+  「变形拉伸 36% · 拖尾 27%」；无花屏、无残留裁切，桌面进程 `logcat -b crash` 无新 FATAL，pid 稳定。
+- 设置页截图：预设药丸两行（原厂/跟手/弹性/柔和，iOS 26/Liquid/自定义），选中 Liquid 后下方显示绝对弹簧组参数表
+  （关闭 0.66/0.40 · 0.70/0.38 · 0.76/0.36 · 1.00/0.24；拖拽 …），弹簧卡片顶部提示「当前弹簧由 Liquid 预设的
+  绝对弹簧组驱动…」，变形拉伸 60%、流体拖尾 45%、背景模糊 1.15× 读数正常。
+
+## 12. 迁移与兼容
+
+- 旧版 `preset=4`（自定义）且无 `spring_profile` 的数据读取为「自定义（6）」，不会误显示为 iOS 26；
+  选中 iOS 26 后 `spring_profile=1`，正常识别。
+- 本轮所有构建与调试期间未出现 hook 拦截异常；桌面进程 pid 15557 全程稳定。
+
 （2026-12-16）
