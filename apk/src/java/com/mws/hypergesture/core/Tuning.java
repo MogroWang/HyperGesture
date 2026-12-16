@@ -61,10 +61,7 @@ public final class Tuning {
      * 变形包络：p∈[0,1]（0 = 贴在图标上，1 = 全屏窗口）。
      *
      * <p>用平滑的非对称钟形 {@code p^2 (1-p)^2.6}（归一化到峰值 1，峰值 p≈0.435）：
-     * 在两端点函数值与斜率都为 0 —— 起手不会突然「蹦」一下，落位时也和真实图标/窗口
-     * 严丝合缝，这是上一版 {@code p^0.6(1-p)^1.1} 在起点斜率无穷大造成跳变的原因。
-     * 峰值略偏向窗口一侧：打开时刚离开图标那一段、收起时接近落位那一段变形最明显，
-     * 对应 iOS genie 的「液体被拉长再吸回去」的观感。
+     * 两端点函数值与斜率都为 0 —— 起手不「蹦」、落位与真实图标/窗口严丝合缝。
      */
     public static float morphEnvelope(float progress) {
         float x = clamp(progress, 0f, 1f);
@@ -84,33 +81,34 @@ public final class Tuning {
         return p.morphStretch() * morphEnvelope(progress);
     }
 
-    /** 流体拖尾的混合系数：把滞后的图标形状按这个比例混入当前形状。 */
-    public static float lag(Prefs p, float progress) {
-        return p.morphLag() * morphEnvelope(progress);
+    /**
+     * 流体拖尾强度：0 关闭，1 为完整幅度，1.2 略加强。
+     * 滑杆 0–0.8 映射为 0–1.2（Liquid 0.45 → 0.675，滑杆拉满 0.8 → 1.2）。
+     */
+    public static float trailStrength(Prefs p) {
+        return clamp(p.morphLag() * 1.5f, 0f, 1.2f);
     }
 
-    /** 拖尾弹簧的 response（秒）：同样受响应倍率影响（倍率越大越快、拖得越短）。 */
-    public static float lagResponse(Prefs p, float base) {
-        return clamp(base / p.responseScale(), 0.14f, 1.2f);
+    /** 拖尾形变弹簧的 response：Liquid 更快更弹，其余随响应倍率。 */
+    public static float fluidResponse(Prefs p) {
+        int profile = p.springProfile();
+        if (profile == SpringProfiles.PROFILE_LIQUID) {
+            return 0.13f;
+        }
+        if (profile == SpringProfiles.PROFILE_IOS26) {
+            return 0.18f;
+        }
+        return clamp(0.20f / p.responseScale(), 0.08f, 0.6f);
     }
 
-    /** 拖尾弹簧的阻尼比：Liquid 预设更弹，其余接近临界。 */
-    public static float lagDamping(Prefs p) {
-        return p.springProfile() == SpringProfiles.PROFILE_LIQUID ? 0.72f : 0.90f;
+    /** 拖尾形变弹簧的阻尼比：Liquid 明显回弹，其余接近临界。 */
+    public static float fluidDamping(Prefs p) {
+        return p.springProfile() == SpringProfiles.PROFILE_LIQUID ? 0.62f : 0.86f;
     }
 
     /**
      * 液态拉伸：把宽 w、高 h、圆角 radius 按拉伸强度 s（0..1）变形，结果写入 out[0..2]。
-     *
-     * <ul>
-     *   <li>长边（高度不小于宽度时为高）拉长 ×(1 + 0.26 s)，短边收窄 ×(1 − 0.12 s)，中心不变；</li>
-     *   <li>圆角 ×(1 + 0.45 s)，封顶在短边一半；</li>
-     *   <li>结果保证宽高 ≥ 1、圆角 ≥ 0。</li>
-     * </ul>
-     *
-     * <p>幅度按「像液体、但不畸形」校准：Liquid 预设（s=0.6）≈ 高 +15.6%、宽 −7.2%、
-     * 圆角 +27%；滑块拉满（s=1）≈ 高 +26%、宽 −12%、圆角 +45%。
-     * hook（窗口 + 图标共用同一矩形）与预览共用这一份实现。
+     * 长边拉长 ×(1 + 0.26 s)、短边收窄 ×(1 − 0.12 s)，圆角 ×(1 + 0.45 s) 且 ≤ 短边一半。
      */
     public static void deform(float w, float h, float radius, float s, float[] out) {
         float grow = 1f + 0.26f * s;

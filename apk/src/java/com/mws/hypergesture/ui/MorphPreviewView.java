@@ -1,16 +1,19 @@
 package com.mws.hypergesture.ui;
 
 import android.content.Context;
+import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.LinearGradient;
 import android.graphics.Paint;
 import android.graphics.Path;
+import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.Shader;
 import android.view.MotionEvent;
 import android.view.View;
 
+import com.mws.hypergesture.core.Genie;
 import com.mws.hypergesture.core.Spring;
 import com.mws.hypergesture.core.Tuning;
 import com.mws.hypergesture.rt.Prefs;
@@ -18,34 +21,50 @@ import com.mws.hypergesture.rt.Prefs;
 /**
  * 变形预览：桌面上的一扇窗口被「倒回」图标。
  *
- * <p>位置、尺寸、圆角各用一根闭式求值的弹簧（{@link Spring}），参数由当前设置经
- * {@link Tuning} 换算而来 —— 与模块在系统桌面里改写 {@code SpringParamsProvider} 的公式
- * 完全一致；飞行中段的液态拉伸同样用 {@link Tuning#stretch} 计算。所以这里看到的回弹、
- * 拖尾与拉伸，就是手势动画实际会跑的曲线。
+ * <p>按 iOS 26/27 genie 的逐行模型实现（见 {@link Genie}）：窗口纵向分 {@link Genie#ROWS} 行，
+ * 每一行都是一整扇窗口，用位置 / 尺寸 / 圆角五根闭式弹簧（{@link Spring}）从起点飞向终点，
+ * 只是 response 乘以该行的因子 {@code f(v) = 1 + m·g − 2m·g·e(v)}：
  *
- * <p>交互：按住画面上下拖，松手后弹簧接管；一段时间不操作会自动循环演示。
+ * <ul>
+ *   <li>打开：m=0.231 作用于全部弹簧，靠近图标的行整体滞后；</li>
+ *   <li>关闭：m=0.45 只作用于水平中心与宽度，靠近图标的行先收窄，上下边缘保持窗口自身的运动。</li>
+ * </ul>
+ *
+ * <p>每一帧把 9 行拟合成合成器着色器用的两行形式（顶 / 底行的宽度与中心偏移 + √u 混合），
+ * 再按行把窗口内容画到锥形圆角形状里 —— 与系统窗口获得逐行着色时的观感一致。
+ * 弹簧参数由当前设置经 {@link Tuning} 换算，与模块 hook 同一套公式。
  */
 final class MorphPreviewView extends View {
+
+    private static final int N = Genie.ROWS;
+
+    private static final class Row {
+        final Spring cx = new Spring();
+        final Spring w = new Spring();
+        final Spring cy = new Spring();
+        final Spring h = new Spring();
+        final Spring r = new Spring();
+    }
 
     private final Prefs prefs;
     private final M3 m;
 
-    private final Spring scx = new Spring();
-    private final Spring scy = new Spring();
-    private final Spring sw = new Spring();
-    private final Spring sh = new Spring();
-    private final Spring sr = new Spring();
-    // 拖尾：图标矩形/圆角各多一根滞后的弹簧，按流体拖尾系数混入主弹簧的结果
-    private final Spring lagW = new Spring();
-    private final Spring lagH = new Spring();
-    private final Spring lagR = new Spring();
-    private final float[] deformed = new float[3];
+    private final Row[] rows = new Row[N];
+    private final float[] ys = new float[N];
+    private final float[] ws = new float[N];
+    private final float[] cs = new float[N];
+    private final Genie.Shape shape = new Genie.Shape();
 
-    private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
     private final Paint stroke = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final RectF rect = new RectF();
+    private final Path contour = new Path();
     private final RectF tmp = new RectF();
-    private final Path clip = new Path();
+    private final RectF strip = new RectF();
+    private final Rect srcRect = new Rect();
+
+    private static final int CONTENT_W = 420;
+    private static final int CONTENT_H = 930;
+    private Bitmap content;
 
     /** 目标：0 = 收进图标，1 = 全屏窗口。初始停在桌面（图标），一段时间后自动演示展开。 */
     private float targetP = 0f;
@@ -54,7 +73,6 @@ final class MorphPreviewView extends View {
     private boolean dragging;
     private float downY;
     private float downP;
-    private float lastMoveY;
     private long lastMoveNs;
     private float dragVelocity; // 进度/秒
     private long lastTouchNs;
@@ -65,6 +83,9 @@ final class MorphPreviewView extends View {
         super(ctx);
         this.prefs = prefs;
         this.m = new M3(ctx, prefs.dynamicColor());
+        for (int i = 0; i < N; i++) {
+            rows[i] = new Row();
+        }
         stroke.setStyle(Paint.Style.STROKE);
         setClickable(true);
         setFocusable(true);
@@ -78,33 +99,33 @@ final class MorphPreviewView extends View {
     }
 
     private void ensureInit(long now) {
-        if (initialized && getWidth() > 0 && getHeight() > 0) {
-            return;
-        }
-        if (getWidth() <= 0 || getHeight() <= 0) {
+        if (initialized || getWidth() <= 0 || getHeight() <= 0) {
             return;
         }
         initialized = true;
-        float w = lerp(iconSize(), fullW(), progress);
-        float h = lerp(iconSize(), fullH(), progress);
-        float r = lerp(iconRadius(), fullRadius(), progress);
-        scx.start(lerp(iconCx(), fullCx(), progress), 0, lerp(iconCx(), fullCx(), progress), now, resp("centerX"), damp("centerX"));
-        scy.start(lerp(iconCy(), fullCy(), progress), 0, lerp(iconCy(), fullCy(), progress), now, resp("centerY"), damp("centerY"));
-        sw.start(w, 0, w, now, resp("Width"), damp("Width"));
-        sh.start(h, 0, h, now, resp("Height"), damp("Height"));
-        sr.start(r, 0, r, now, resp("Radius"), damp("Radius"));
-        lagW.start(w, 0, w, now, Tuning.lagResponse(prefs, 0.58f), Tuning.lagDamping(prefs));
-        lagH.start(h, 0, h, now, Tuning.lagResponse(prefs, 0.58f), Tuning.lagDamping(prefs));
-        lagR.start(r, 0, r, now, Tuning.lagResponse(prefs, 0.58f), Tuning.lagDamping(prefs));
+        if (content == null) {
+            content = buildContent();
+        }
+        float w = iconSize();
+        float h = iconSize();
+        for (Row row : rows) {
+            row.cx.start(iconCx(), 0, iconCx(), now, 0.3, 1.0);
+            row.w.start(w, 0, w, now, 0.3, 1.0);
+            row.cy.start(iconCy(), 0, iconCy(), now, 0.3, 1.0);
+            row.h.start(h, 0, h, now, 0.3, 1.0);
+            row.r.start(iconRadius(), 0, iconRadius(), now, 0.3, 1.0);
+        }
     }
 
-    // ---- 当前设置换算出的弹簧参数（与模块 hook 同一公式；预览按「回到桌面」类别）
-    private float resp(String key) {
-        return Tuning.response(prefs, "CLOSE_TO_HOME", key, "Radius".equals(key) ? 0.34f : 0.40f);
+    // ---- 当前设置换算出的弹簧参数（与模块 hook 同一公式）
+    private float resp(String key, boolean opening) {
+        String type = opening ? "OPEN_FROM_HOME" : "CLOSE_TO_HOME";
+        return Tuning.response(prefs, type, key, "Radius".equals(key) ? 0.34f : 0.40f);
     }
 
-    private float damp(String key) {
-        return Tuning.damping(prefs, "CLOSE_TO_HOME", key, 0.90f);
+    private float damp(String key, boolean opening) {
+        String type = opening ? "OPEN_FROM_HOME" : "CLOSE_TO_HOME";
+        return Tuning.damping(prefs, type, key, 0.90f);
     }
 
     // ---- 几何
@@ -154,35 +175,75 @@ final class MorphPreviewView extends View {
     }
 
     // ---- 目标切换
-    private void startTarget(long now) {
-        scx.retarget(lerp(iconCx(), fullCx(), targetP), now, resp("centerX"), damp("centerX"));
-        scy.retarget(lerp(iconCy(), fullCy(), targetP), now, resp("centerY"), damp("centerY"));
-        sw.retarget(lerp(iconSize(), fullW(), targetP), now, resp("Width"), damp("Width"));
-        sh.retarget(lerp(iconSize(), fullH(), targetP), now, resp("Height"), damp("Height"));
-        sr.retarget(lerp(iconRadius(), fullRadius(), targetP), now, resp("Radius"), damp("Radius"));
-    }
 
-    private void setImmediate(float p, float vp, long now) {
-        progress = p;
-        float spanX = fullCx() - iconCx();
-        float spanY = fullCy() - iconCy();
+    /** 把 9 行从当前位置/速度送往 targetP。 */
+    private void startTarget(long now, float vp) {
+        boolean opening = targetP > 0.5f;
+        float tcx = lerp(iconCx(), fullCx(), targetP);
+        float tcy = lerp(iconCy(), fullCy(), targetP);
+        float tw = Math.max(1f, lerp(iconSize(), fullW(), targetP));
+        float th = Math.max(1f, lerp(iconSize(), fullH(), targetP));
+        float tr = Math.max(0f, lerp(iconRadius(), fullRadius(), targetP));
+
+        // genie 的 g：图标在完整窗口中的纵向位置；打开时取反（图标一侧的行滞后）
+        float g = Genie.genieG(iconCy(), fullCy() - fullH() * 0.5f, fullH());
+        // genie 强度：流体拖尾滑杆 0 关闭，0.45（Liquid）≈ 1.0，拉满略强
+        float strength = Math.min(1.7f, prefs.morphLag() / 0.30f);
+        float gEff = (opening ? -g : g) * strength;
+
+        float spanCx = fullCx() - iconCx();
+        float spanCy = fullCy() - iconCy();
         float spanW = fullW() - iconSize();
         float spanH = fullH() - iconSize();
         float spanR = fullRadius() - iconRadius();
+
+        for (int i = 0; i < N; i++) {
+            float v = i / (float) (N - 1);
+            float f = Genie.rowFactor(gEff, v, opening);
+            float fx = 1f + (f - 1f) * Math.min(1.6f, Math.max(0.0f, prefs.morphLag() / 0.30f));
+            float fy = opening ? fx : 1f;
+            Row row = rows[i];
+            row.cx.start(row.cx.value(), vp * spanCx, tcx, now,
+                    resp("centerX", opening) * fx, damp("centerX", opening));
+            row.w.start(row.w.value(), vp * spanW, tw, now,
+                    resp("Width", opening) * fx, damp("Width", opening));
+            row.cy.start(row.cy.value(), vp * spanCy, tcy, now,
+                    resp("centerY", opening) * fy, damp("centerY", opening));
+            row.h.start(row.h.value(), vp * spanH, th, now,
+                    resp("Height", opening) * fy, damp("Height", opening));
+            row.r.start(row.r.value(), vp * spanR, tr, now,
+                    resp("Radius", opening) * (opening ? fx : 1f), damp("Radius", opening));
+        }
+    }
+
+    /** 手指直接控制：9 行都贴在同一几何上（拖动中不出现滞后），并保留松手速度。 */
+    private void setImmediate(float p, float vp, long now) {
+        progress = p;
+        float cx = lerp(iconCx(), fullCx(), p);
+        float cy = lerp(iconCy(), fullCy(), p);
         float w = Math.max(1f, lerp(iconSize(), fullW(), p));
         float h = Math.max(1f, lerp(iconSize(), fullH(), p));
         float r = Math.max(0f, lerp(iconRadius(), fullRadius(), p));
-        scx.start(lerp(iconCx(), fullCx(), p), vp * spanX, lerp(iconCx(), fullCx(), p), now, resp("centerX"), damp("centerX"));
-        scy.start(lerp(iconCy(), fullCy(), p), vp * spanY, lerp(iconCy(), fullCy(), p), now, resp("centerY"), damp("centerY"));
-        sw.start(w, vp * spanW, w, now, resp("Width"), damp("Width"));
-        sh.start(h, vp * spanH, h, now, resp("Height"), damp("Height"));
-        sr.start(r, vp * spanR, r, now, resp("Radius"), damp("Radius"));
-        // 手指直接控制形状时没有拖尾：滞后弹簧贴着当前形状重置
-        float lr = Tuning.lagResponse(prefs, 0.58f);
-        float ld = Tuning.lagDamping(prefs);
-        lagW.start(w, 0, w, now, lr, ld);
-        lagH.start(h, 0, h, now, lr, ld);
-        lagR.start(r, 0, r, now, lr, ld);
+        float spanCx = fullCx() - iconCx();
+        float spanCy = fullCy() - iconCy();
+        float spanW = fullW() - iconSize();
+        float spanH = fullH() - iconSize();
+        float spanR = fullRadius() - iconRadius();
+        for (Row row : rows) {
+            row.cx.start(cx, vp * spanCx, cx, now, 0.3, 1.0);
+            row.w.start(w, vp * spanW, w, now, 0.3, 1.0);
+            row.cy.start(cy, vp * spanCy, cy, now, 0.3, 1.0);
+            row.h.start(h, vp * spanH, h, now, 0.3, 1.0);
+            row.r.start(r, vp * spanR, r, now, 0.3, 1.0);
+        }
+        // 当前 9 行取同一几何，避免下一帧 fit 用到旧值
+        for (int i = 0; i < N; i++) {
+            float v = i / (float) (N - 1);
+            cs[i] = cx;
+            ws[i] = w;
+            ys[i] = cy + (v - 0.5f) * h;
+        }
+        Genie.fit(ys, ws, cs, N, shape);
     }
 
     @Override
@@ -193,7 +254,6 @@ final class MorphPreviewView extends View {
                 dragging = true;
                 downY = e.getY();
                 downP = progress;
-                lastMoveY = e.getY();
                 lastMoveNs = now;
                 dragVelocity = 0f;
                 lastTouchNs = now;
@@ -211,9 +271,7 @@ final class MorphPreviewView extends View {
                 if (dt > 1_000_000L) {
                     float dp = p - progress;
                     float v = dp / (dt / 1e9f);
-                    // 平滑一点，手抖不至于让初速度爆掉
                     dragVelocity = clamp(dragVelocity * 0.6f + v * 0.4f, -9f, 9f);
-                    lastMoveY = e.getY();
                     lastMoveNs = now;
                 }
                 lastTouchNs = now;
@@ -228,7 +286,6 @@ final class MorphPreviewView extends View {
                 }
                 dragging = false;
                 lastTouchNs = now;
-                // 手指的方向比位置更能说明意图：快速上甩就算当时还没过中点也回桌面
                 float v = dragVelocity;
                 if (v > 1.2f) {
                     targetP = 1f;
@@ -237,11 +294,7 @@ final class MorphPreviewView extends View {
                 } else {
                     targetP = progress < 0.5f ? 0f : 1f;
                 }
-                scx.start(scx.value(), v * (fullCx() - iconCx()), lerp(iconCx(), fullCx(), targetP), now, resp("centerX"), damp("centerX"));
-                scy.start(scy.value(), v * (fullCy() - iconCy()), lerp(iconCy(), fullCy(), targetP), now, resp("centerY"), damp("centerY"));
-                sw.start(sw.value(), v * (fullW() - iconSize()), lerp(iconSize(), fullW(), targetP), now, resp("Width"), damp("Width"));
-                sh.start(sh.value(), v * (fullH() - iconSize()), lerp(iconSize(), fullH(), targetP), now, resp("Height"), damp("Height"));
-                sr.start(sr.value(), v * (fullRadius() - iconRadius()), lerp(iconRadius(), fullRadius(), targetP), now, resp("Radius"), damp("Radius"));
+                startTarget(now, v);
                 lastAutoNs = now;
                 postInvalidateOnAnimation();
                 return true;
@@ -263,59 +316,41 @@ final class MorphPreviewView extends View {
         // 自动演示：闲置 2.6s 后每 1.8s 切换一次目标
         if (!dragging && now - lastTouchNs > 2_600_000_000L && now - lastAutoNs > 1_800_000_000L) {
             targetP = targetP > 0.5f ? 0f : 1f;
-            startTarget(now);
+            startTarget(now, 0f);
             lastAutoNs = now;
         }
-        scx.evaluate(now);
-        scy.evaluate(now);
-        sw.evaluate(now);
-        sh.evaluate(now);
-        sr.evaluate(now);
 
-        float cx = (float) scx.value();
-        float cy = (float) scy.value();
-        float baseW = Math.max(1f, (float) sw.value());
-        float baseH = Math.max(1f, (float) sh.value());
-        float baseR = Math.max(0f, (float) sr.value());
-
-        // 归一化进度：0 = 图标大小，1 = 全屏（用主弹簧的原始尺寸算，不受拖尾/拉伸影响）
-        float p = clamp((baseW - iconSize()) / Math.max(1f, fullW() - iconSize()), 0f, 1f);
-
-        // 拖尾：滞后弹簧追随主弹簧，按 Tuning.lag(prefs, p) 混入（与 hook 相同做法）
-        float cw = baseW;
-        float ch = baseH;
-        float rad = baseR;
-        float lagK = 0f;
-        if (prefs.morphLag() > 0.002f) {
-            float lResp = Tuning.lagResponse(prefs, 0.58f);
-            float lDamp = Tuning.lagDamping(prefs);
-            lagW.retarget(baseW, now, lResp, lDamp);
-            lagH.retarget(baseH, now, lResp, lDamp);
-            lagR.retarget(baseR, now, lResp, lDamp);
-            lagK = Tuning.lag(prefs, p);
-            float dw = clamp((float) lagW.value() - baseW, -baseW * 0.25f, baseW * 0.38f);
-            float dh = clamp((float) lagH.value() - baseH, -baseH * 0.25f, baseH * 0.38f);
-            float dr = clamp((float) lagR.value() - baseR, -baseR * 0.3f, baseR * 0.6f);
-            cw = baseW + dw * lagK;
-            ch = baseH + dh * lagK;
-            rad = baseR + dr * lagK;
+        // 逐行求值
+        float avgW = 0f;
+        float avgR = 0f;
+        for (int i = 0; i < N; i++) {
+            Row row = rows[i];
+            row.cx.evaluate(now);
+            row.w.evaluate(now);
+            row.cy.evaluate(now);
+            row.h.evaluate(now);
+            row.r.evaluate(now);
+            float v = i / (float) (N - 1);
+            float rw = Math.max(1f, (float) row.w.value());
+            float rh = Math.max(1f, (float) row.h.value());
+            cs[i] = (float) row.cx.value();
+            ws[i] = rw;
+            ys[i] = (float) row.cy.value() + (v - 0.5f) * rh;
+            avgW += rw;
+            avgR += Math.max(0f, (float) row.r.value());
         }
-        // 液态拉伸：与 FloatingIconView2 的 hook 共用 Tuning.deform
-        float stretch = Tuning.stretch(prefs, p);
-        if (stretch > 0.002f) {
-            Tuning.deform(cw, ch, rad, stretch, deformed);
-            cw = deformed[0];
-            ch = deformed[1];
-            rad = deformed[2];
-        }
+        avgW /= N;
+        avgR /= N;
+        Genie.fit(ys, ws, cs, N, shape);
+        progress = clamp((avgW - iconSize()) / Math.max(1f, fullW() - iconSize()), 0f, 1f);
 
         // ---------- 背景（裁成圆角卡片）
         float cardR = m.dpf(28f);
-        clip.reset();
+        contour.reset();
         tmp.set(0, 0, w, h);
-        clip.addRoundRect(tmp, cardR, cardR, Path.Direction.CW);
+        contour.addRoundRect(tmp, cardR, cardR, Path.Direction.CW);
         int save = c.save();
-        c.clipPath(clip);
+        c.clipPath(contour);
 
         int top = M3.blend(m.primaryContainer, m.background, m.dark ? 0.55f : 0.35f);
         int bottom = M3.blend(m.tertiaryContainer, m.background, m.dark ? 0.62f : 0.55f);
@@ -323,14 +358,13 @@ final class MorphPreviewView extends View {
         c.drawRect(0, 0, w, h, paint);
         paint.setShader(null);
 
-        // 装饰形状：一大一小两个圆，M3E 的「形状语言」
         paint.setColor(M3.blend(m.tertiaryContainer, bottom, 0.35f));
         c.drawCircle(w * 0.86f, h * 0.16f, Math.min(w, h) * 0.30f, paint);
         paint.setColor(M3.blend(m.primaryContainer, top, 0.45f));
         c.drawCircle(w * 0.10f, h * 0.92f, Math.min(w, h) * 0.24f, paint);
 
         // ---------- 桌面层：应用图标网格 + 底栏，随窗口展开淡出
-        float homeAlpha = clamp(1f - p * 1.5f, 0f, 1f);
+        float homeAlpha = clamp(1f - progress * 1.5f, 0f, 1f);
         if (homeAlpha > 0.01f) {
             drawHomeLayer(c, w, h, homeAlpha);
         }
@@ -338,25 +372,23 @@ final class MorphPreviewView extends View {
         // ---------- 目标图标
         float isz = iconSize();
         tmp.set(iconCx() - isz / 2f, iconCy() - isz / 2f, iconCx() + isz / 2f, iconCy() + isz / 2f);
-        drawAppIcon(c, tmp, iconRadius(), 0.30f + 0.70f * clamp(1f - p * 1.2f, 0f, 1f));
+        drawAppIcon(c, tmp, iconRadius(), 0.30f + 0.70f * clamp(1f - progress * 1.2f, 0f, 1f));
 
-        // ---------- 正在飞行的窗口
-        rect.set(cx - cw / 2f, cy - ch / 2f, cx + cw / 2f, cy + ch / 2f);
-        float windowAlpha = clamp((cw - isz * 0.94f) / Math.max(1f, fullW() * 0.16f), 0f, 1f);
-        if (windowAlpha > 0.01f) {
-            drawWindow(c, rect, rad, windowAlpha);
-        }
+        // ---------- 正在飞行的窗口（genie 锥形）
+        drawGenieWindow(c, avgR, clamp((shape.width() - isz * 0.94f) / Math.max(1f, fullW() * 0.16f), 0f, 1f));
 
         c.restoreToCount(save);
 
         // ---------- 画布上的提示
+        float stretch = Tuning.stretch(prefs, progress);
+        float spread = shape.width() > 1f ? Math.abs(shape.wTop - shape.wBottom) : 0f;
         String hint;
-        if (stretch > 0.02f && lagK > 0.02f) {
-            hint = "变形拉伸 " + Math.round(stretch * 100f) + "% · 拖尾 " + Math.round(lagK * 100f) + "%";
+        if (prefs.morphLag() > 0.02f && progress > 0.02f && progress < 0.98f) {
+            hint = "genie 锥度 " + Math.round(spread * 100f) + "% · 拉伸 " + Math.round(stretch * 100f) + "%";
+        } else if (prefs.morphLag() > 0.02f) {
+            hint = "流体拖尾 " + Math.round(prefs.morphLag() * 100f) + "%";
         } else if (stretch > 0.02f) {
             hint = "变形拉伸 " + Math.round(stretch * 100f) + "%";
-        } else if (lagK > 0.02f) {
-            hint = "流体拖尾 " + Math.round(lagK * 100f) + "%";
         } else {
             hint = "按住上下拖 · 松手看弹簧";
         }
@@ -372,8 +404,142 @@ final class MorphPreviewView extends View {
         paint.setColor(m.onSurface);
         c.drawText(hint, tmp.left + m.dpf(10f), tmp.centerY() - (paint.descent() + paint.ascent()) / 2f, paint);
 
-        // 继续动画：自动演示循环期间一直重绘
         postInvalidateOnAnimation();
+    }
+
+    /**
+     * 按合成器着色器的两行混合画 genie 锥形窗口：
+     * 每行宽度 w(u) = mix(wTop, wBottom, φ(u))，中心 c(u) = mix(cxTop, cxBottom, φ(u))，
+     * 内容按行横向映射到该行宽度（与 sf_genie.sksl 相同的 x′ 映射），圆角随行宽收窄。
+     */
+    private void drawGenieWindow(Canvas c, float radius, float alpha) {
+        if (alpha <= 0.01f || content == null) {
+            return;
+        }
+        float L = shape.left;
+        float T = shape.top;
+        float W = Math.max(1f, shape.width());
+        float H = Math.max(1f, shape.height());
+        float ecx = (shape.left + shape.right) * 0.5f;
+        float r = Math.min(radius, Math.min(W, H) * 0.42f);
+        float topHalf = 0.5f * shape.wTop * W;
+        float botHalf = 0.5f * shape.wBottom * W;
+        r = Math.min(r, Math.min(topHalf, botHalf));
+        float topCx = ecx + shape.cxTop * W;
+        float botCx = ecx + shape.cxBottom * W;
+
+        // 锥形轮廓 + 四个圆角
+        contour.reset();
+        float rFrac = H > 1f ? Math.min(0.35f, r / H) : 0f;
+        contour.moveTo(topCx - topHalf + r, T);
+        contour.lineTo(topCx + topHalf - r, T);
+        float rTopX = edgeRight(shape, ecx, W, Math.min(1f, rFrac));
+        contour.quadTo(topCx + topHalf, T, rTopX, T + r);
+        int edgeSteps = 12;
+        for (int i = 1; i <= edgeSteps; i++) {
+            float u = lerp(rFrac, 1f - rFrac, i / (float) edgeSteps);
+            contour.lineTo(edgeRight(shape, ecx, W, u), T + u * H);
+        }
+        float rBotX = edgeRight(shape, ecx, W, Math.max(0f, 1f - rFrac));
+        contour.quadTo(botCx + botHalf, T + H, botCx + botHalf - r, T + H);
+        contour.lineTo(botCx - botHalf + r, T + H);
+        contour.quadTo(botCx - botHalf, T + H, edgeLeft(shape, ecx, W, 1f - rFrac), T + H - r);
+        for (int i = edgeSteps - 1; i >= 1; i--) {
+            float u = lerp(rFrac, 1f - rFrac, i / (float) edgeSteps);
+            contour.lineTo(edgeLeft(shape, ecx, W, u), T + u * H);
+        }
+        contour.quadTo(topCx - topHalf, T, topCx - topHalf + r, T);
+        contour.close();
+
+        int save = c.save();
+        c.clipPath(contour);
+        int strips = 40;
+        float du = 1f / strips;
+        int bw = content.getWidth();
+        int bh = content.getHeight();
+        for (int i = 0; i < strips; i++) {
+            float u0 = i * du;
+            float u1 = (i + 1) * du;
+            float um = (u0 + u1) * 0.5f;
+            float phi = Genie.blend(um, shape.sign);
+            float halfW = 0.5f * lerp(shape.wTop, shape.wBottom, phi) * W;
+            float cx = ecx + lerp(shape.cxTop, shape.cxBottom, phi) * W;
+            float y0 = T + u0 * H;
+            float y1 = T + u1 * H + 0.6f; // 轻叠 0.6px 避免条带缝隙
+            strip.set(cx - halfW, y0, cx + halfW, y1);
+            int sy0 = Math.round(u0 * (bh - 1));
+            int sy1 = Math.round(u1 * (bh - 1));
+            if (sy1 <= sy0) {
+                sy1 = Math.min(bh, sy0 + 1);
+            }
+            srcRect.set(0, sy0, bw, sy1);
+            paint.setAlpha(Math.round(255 * clamp(alpha, 0f, 1f)));
+            c.drawBitmap(content, srcRect, strip, paint);
+        }
+        paint.setAlpha(255);
+        c.restoreToCount(save);
+
+        // 细窗框
+        stroke.setStrokeWidth(Math.max(1f, m.dpf(1f)));
+        stroke.setColor(M3.blend(m.outline, m.surface, 0.55f));
+        stroke.setAlpha(Math.round(70 * alpha));
+        c.drawPath(contour, stroke);
+        stroke.setAlpha(255);
+    }
+
+    private static float edgeRight(Genie.Shape s, float ecx, float W, float u) {
+        float phi = Genie.blend(u, s.sign);
+        float half = 0.5f * lerp(s.wTop, s.wBottom, phi) * W;
+        float cx = ecx + lerp(s.cxTop, s.cxBottom, phi) * W;
+        return cx + half;
+    }
+
+    private static float edgeLeft(Genie.Shape s, float ecx, float W, float u) {
+        float phi = Genie.blend(u, s.sign);
+        float half = 0.5f * lerp(s.wTop, s.wBottom, phi) * W;
+        float cx = ecx + lerp(s.cxTop, s.cxBottom, phi) * W;
+        return cx - half;
+    }
+
+    /** 把伪应用内容画到固定尺寸的位图，供按行采样。 */
+    private Bitmap buildContent() {
+        Bitmap bmp = Bitmap.createBitmap(CONTENT_W, CONTENT_H, Bitmap.Config.ARGB_8888);
+        Canvas c = new Canvas(bmp);
+        RectF r = new RectF(0, 0, CONTENT_W, CONTENT_H);
+        c.drawColor(m.surface);
+        // 顶栏
+        paint.setColor(m.background);
+        c.drawRect(0, 0, CONTENT_W, 120, paint);
+        paint.setColor(m.primary);
+        c.drawCircle(64, 76, 28, paint);
+        paint.setColor(M3.blend(m.onSurface, m.surface, 0.55f));
+        c.drawRoundRect(new RectF(112, 58, 320, 82), 12, 12, paint);
+        c.drawRoundRect(new RectF(112, 92, 240, 104), 6, 6, paint);
+        // 大卡片
+        paint.setColor(M3.blend(m.primaryContainer, m.surface, 0.35f));
+        c.drawRoundRect(new RectF(28, 164, CONTENT_W - 28, 390), 32, 32, paint);
+        paint.setColor(m.onPrimaryContainer);
+        c.drawRoundRect(new RectF(60, 204, 260, 232), 14, 14, paint);
+        paint.setColor(M3.blend(m.onPrimaryContainer, m.primaryContainer, 0.5f));
+        c.drawRoundRect(new RectF(60, 252, 350, 270), 9, 9, paint);
+        c.drawRoundRect(new RectF(60, 284, 300, 302), 9, 9, paint);
+        paint.setColor(m.primary);
+        c.drawRoundRect(new RectF(60, 326, 200, 362), 18, 18, paint);
+        // 两个列表卡片
+        for (int i = 0; i < 3; i++) {
+            float top = 430 + i * 148;
+            paint.setColor(M3.blend(m.surfaceHighest, m.surface, 0.35f));
+            c.drawRoundRect(new RectF(28, top, CONTENT_W - 28, top + 124), 28, 28, paint);
+            paint.setColor(M3.blend(m.primaryContainer, m.surface, 0.4f));
+            c.drawRoundRect(new RectF(56, top + 26, 112, top + 82), 18, 18, paint);
+            paint.setColor(M3.blend(m.onSurface, m.surface, 0.35f));
+            c.drawRoundRect(new RectF(136, top + 34, 340, top + 54), 10, 10, paint);
+            paint.setColor(M3.blend(m.onSurfaceVariant, m.surface, 0.55f));
+            c.drawRoundRect(new RectF(136, top + 66, 290, top + 78), 6, 6, paint);
+            paint.setColor(M3.blend(m.onSurfaceVariant, m.surface, 0.60f));
+            c.drawRoundRect(new RectF(136, top + 88, 240, top + 98), 5, 5, paint);
+        }
+        return bmp;
     }
 
     private void drawHomeLayer(Canvas c, int w, int h, float alpha) {
@@ -393,7 +559,6 @@ final class MorphPreviewView extends View {
                 c.drawRoundRect(tmp, size * 0.28f, size * 0.28f, paint);
             }
         }
-        // 底栏
         float dockTop = h - m.dpf(46f);
         paint.setAlpha(Math.round(80 * alpha));
         for (int i = 0; i < 4; i++) {
@@ -409,7 +574,6 @@ final class MorphPreviewView extends View {
         paint.setAlpha(Math.round(255 * clamp(alpha, 0f, 1f)));
         c.drawRoundRect(r, radius, radius, paint);
         paint.setAlpha(255);
-        // 图标里的白色窗格
         float s = r.width();
         paint.setColor(0xFFFFFFFF);
         tmp.set(r.left + s * 0.24f, r.top + s * 0.26f, r.right - s * 0.24f, r.top + s * 0.52f);
@@ -417,59 +581,5 @@ final class MorphPreviewView extends View {
         paint.setColor(0xCCFFFFFF);
         tmp.set(r.left + s * 0.24f, r.top + s * 0.60f, r.right - s * 0.38f, r.top + s * 0.66f);
         c.drawRoundRect(tmp, s * 0.03f, s * 0.03f, paint);
-    }
-
-    private void drawWindow(Canvas c, RectF r, float radius, float alpha) {
-        float w = r.width();
-        float h = r.height();
-        int save = c.save();
-        float rad = Math.min(radius, Math.min(w, h) * 0.5f);
-        clip.reset();
-        clip.addRoundRect(r, rad, rad, Path.Direction.CW);
-        c.clipPath(clip);
-        // 窗口底色
-        paint.setColor(m.surface);
-        paint.setAlpha(Math.round(255 * alpha));
-        c.drawRect(r, paint);
-        paint.setAlpha(255);
-
-        // 伪应用内容：顶栏 + 两张卡片 + 列表行，全部按窗口比例缩放
-        float pad = Math.max(2f, w * 0.07f);
-        float mini = Math.min(w, h) / 300f; // 内容尺度
-        if (mini > 0.18f) {
-            paint.setColor(M3.blend(m.primaryContainer, m.surface, 0.25f));
-            paint.setAlpha(Math.round(255 * alpha));
-            tmp.set(r.left + pad, r.top + pad, r.right - pad, r.top + pad + 46f * mini);
-            c.drawRoundRect(tmp, 18f * mini, 18f * mini, paint);
-            paint.setColor(m.primary);
-            float dot = 16f * mini;
-            c.drawCircle(tmp.left + 14f * mini + dot, tmp.centerY(), dot, paint);
-
-            paint.setColor(M3.blend(m.surfaceHighest, m.surface, 0.2f));
-            for (int i = 0; i < 2; i++) {
-                float top = r.top + pad + 58f * mini + i * 62f * mini;
-                if (top + 46f * mini > r.bottom - pad) {
-                    break;
-                }
-                tmp.set(r.left + pad, top, r.right - pad, top + 46f * mini);
-                c.drawRoundRect(tmp, 16f * mini, 16f * mini, paint);
-                paint.setColor(M3.blend(m.onSurfaceVariant, m.surface, 0.55f));
-                tmp.set(r.left + pad + 14f * mini, top + 14f * mini,
-                        r.right - pad - 30f * mini, top + 22f * mini);
-                c.drawRoundRect(tmp, 4f * mini, 4f * mini, paint);
-                tmp.set(r.left + pad + 14f * mini, top + 27f * mini,
-                        r.right - pad - 70f * mini, top + 33f * mini);
-                c.drawRoundRect(tmp, 3f * mini, 3f * mini, paint);
-                paint.setColor(M3.blend(m.surfaceHighest, m.surface, 0.2f));
-            }
-        }
-        c.restoreToCount(save);
-        // 窗框
-        stroke.setStrokeWidth(Math.max(1f, m.dpf(1f)));
-        stroke.setColor(M3.blend(m.outline, m.surface, 0.55f));
-        stroke.setAlpha(Math.round(70 * alpha));
-        tmp.set(r.left + 0.5f, r.top + 0.5f, r.right - 0.5f, r.bottom - 0.5f);
-        c.drawRoundRect(tmp, rad, rad, stroke);
-        stroke.setAlpha(255);
     }
 }

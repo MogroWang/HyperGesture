@@ -32,8 +32,9 @@ python3 tools/version.py code 1.0.0-beta.1
 | `apk/src/resources/META-INF/xposed/` | API 102 元数据：`module.prop`（min/target=102，staticScope=true）、`java_init.list`、`scope.list`（仅 `com.miui.home`） |
 | `apk/src/java/.../xposed/Module.java` | API 102 入口：`onModuleLoaded` / `onPackageLoaded` / `onPackageReady`，只对 `com.miui.home` 及其子进程生效 |
 | `.../xposed/LauncherHooks.java` | 三组 hook 的安装（弹簧 / 模糊 / 变形），异常捕获后退回原厂 |
-| `.../xposed/MorphDriver.java` | 变形引擎：onAnimUpdate 入口统一改写窗口与图标的矩形/圆角（拉伸 + 拖尾），反射适配 `CornerRadii` |
-| `.../core/Tuning.java` | 唯一换算公式：倍率 / 绝对弹簧组 → 实际 (ζ, response)；变形包络、拉伸 `deform()`、拖尾 `lag()`；hook 与预览共用 |
+| `.../xposed/MorphDriver.java` | 变形引擎：onAnimUpdate 入口统一改写窗口与图标的矩形/圆角；流体拖尾为速度驱动形变场（拉长/滞后/圆角，闭式弹簧），反射适配 `CornerRadii` |
+| `.../core/Tuning.java` | 唯一换算公式：倍率 / 绝对弹簧组 → 实际 (ζ, response)；变形包络、拉伸 `deform()`、拖尾强度/弹簧；hook 与预览共用 |
+| `.../core/Genie.java` | iOS genie 行模型：`rowFactor(g,v,opening)`（m=0.231/0.45）、`genieG()`、9 行→两行最小二乘 `fit()`；预览与文档共用 |
 | `.../core/SpringProfiles.java` | iOS 26 / Liquid 绝对弹簧组参数表（按 打开/关闭/拖拽 × 位置/尺寸/形状/透明度） |
 | `.../core/Spring.java` | 闭式求值阻尼弹簧（临界/欠/过阻尼），预览与拖尾用 |
 | `.../rt/Prefs.java` | 键名、默认值、预设表 `PRESET_VALUES`、旧配置迁移 `migrate()`（`schema=2`）、派生判断、`describe()` 诊断 |
@@ -42,9 +43,10 @@ python3 tools/version.py code 1.0.0-beta.1
 | `.../rt/ConfigProvider.java` / `MemoryPrefs.java` / `ConfigStore.java` | 只读配置通道：设置页 SharedPreferences → Bundle → 桌面进程 0.7s 快照（hook 只做 volatile 读） |
 | `.../rt/HLog.java` | 同时写 logcat 与 LSPosed 模块日志，标签 `HyperGesture` |
 | `.../ui/M3.java` | M3E 小组件：色板、卡片、`Pill` 开关、`ChipFlow`、`Segmented`、滑块、按钮 |
-| `.../ui/SettingsActivity.java` | 设置页宿主：悬浮底栏（主页 / 调校 / 关于）、主页（总开关/预览/预设）、调校页（弹簧/变形模糊/范围/重启重置） |
-| `.../ui/AboutPage.java` | 关于页：检查更新、下载 APK 并自动拉起安装器（含未知来源授权回流）、GitHub Release 历史版本列表、诊断 |
-| `.../ui/MorphPreviewView.java` | 预览画布：与 hook 共用弹簧/拖尾/拉伸逻辑，可拖动，闲置自动演示 |
+| `.../ui/SettingsActivity.java` | 设置页宿主：悬浮底栏（主页 / 调校 / 关于）、主页（总开关/预览/预设）、调校页（弹簧/变形模糊/范围/重启重置）、预测式返回与状态栏适配 |
+| `.../ui/AboutPage.java` | 关于页：检查更新、下载 APK 并自动拉起安装器（含未知来源授权回流）、历史版本入口、诊断 |
+| `.../ui/HistoryPopup.java` | 自定义历史版本弹窗（非系统 AlertDialog）：M3E 大圆角卡片、遮罩/返回关闭、上浮淡入、内容自适应滚动、版本安装状态 |
+| `.../ui/MorphPreviewView.java` | 预览画布：9 行 genie 逐行弹簧，拟合成两行后按行采样绘制锥形窗口，可拖动、松手看弹簧、闲置自动演示 |
 | `brand/*.svg` | 设计稿原件（图形标、带文字标）；`tools/svg2vd.py` 生成 `res/drawable/logo_*.xml`、`ic_launcher_foreground.xml`（不要把生成物手改） |
 | `tools/gen_legacy_icons.js` | 可选：用 sharp 重新生成 `mipmap-*dpi` PNG（需要 `NODE_PATH` 指向已装 sharp 的目录） |
 | `tools/changelog.py` | 从 `CHANGELOG.md` 抽某版本发布说明，供 CI 写 Release body |
@@ -62,8 +64,8 @@ python3 tools/version.py code 1.0.0-beta.1
 3. **变形**：`LocalWindowAnimImplementor.onAnimUpdate(RectF, float, float, CornerRadii, IValueCallBack)` 与
    `FastLaunchLocalWindowAnimImplementor.onAnimUpdate`（签名相同）。`args[0]=currentRect`、`args[1]=progress(0..1)`、
    `args[3]=CornerRadii`（桌面私有类，用反射读写，构造器 `(float,float,float,float)`）。
-   在入口**只改一次** rect 与 radii（`MorphDriver.transform`：拖尾滞后弹簧混回 + `Tuning.deform` 拉伸），
-   再 `chain.proceed(newArgs)`。下游的应用窗口（`ClipAnimationHelper`：按宽度等比缩放 + 按 rect 宽高比裁剪）与
+   在入口**只改一次** rect 与 radii（`MorphDriver.transform`：速度平滑 → 拉长/滞后/圆角三项目标由闭式弹簧
+   跟随 + `Tuning.deform` 拉伸；再乘 `sin(πp)^0.8` 包络），然后 `chain.proceed(newArgs)`。下游的应用窗口（`ClipAnimationHelper`：按宽度等比缩放 + 按 rect 宽高比裁剪）与
    飞行图标（`FloatingIconView2.update`）都会自然收到同一份变形后的圆角矩形 —— **不要再单独 hook FloatingIconView2，
    也不要额外改窗口表面矩阵**：桌面会按 rect 宽高比裁剪窗口内容，它本来就填满 rect；额外乘纵向矩阵会让冷启动/热启动
    的窗口内容与图标卡片分成两个形状（beta.1 的跳变根因）。
@@ -103,12 +105,18 @@ python3 tools/version.py code 1.0.0-beta.1
   `19-m7-ios27-calibration.md`、`FluidWindowHook.kt`（关闭：位置 0.8–0.86/0.45–0.55、尺寸 0.84/0.55、布局 1.1/0.425–0.375；
   打开：临界阻尼 0.30–0.34；genie 每行独立弹簧、图标侧先收窄）。Liquid 出处：同仓库 `03-spring-engine-math.md`
   （Liquid Glass：ζ 0.6–0.7 @ k≈250，速度弹簧 ζ 0.5 @ k=300）。
-- 变形公式：平滑非对称钟形包络 `p²(1−p)^2.6 / peak`（峰值 p≈0.435，两端值与斜率都为 0，旧包络在起点斜率无穷大
-  会造成跳变）；拉伸 `deform(w,h,r,s)`：长边 ×(1+0.26s)、短边 ×(1−0.12s)、圆角 ×(1+0.45s) 且 ≤ 短边一半；
-  拖尾：`lagW/lagH/lagR` 对当前矩形 `retarget`（response 0.58s÷响应倍率、ζ 0.9 或 Liquid 0.72），按
-  `morph_lag × envelope` 混合（差值钳到 ±18% / 圆角 −22%…+35%）；会话间隔 >180ms 或动画类型切换重置。
+- 变形公式：拉伸包络 `p²(1−p)^2.6 / peak`（峰值 p≈0.435，两端值与斜率都为 0）；拉伸 `deform(w,h,r,s)`：
+  长边 ×(1+0.26s)、短边 ×(1−0.12s)、圆角 ×(1+0.45s) 且 ≤ 短边一半。
+- 流体拖尾：速度 45ms 指数平滑 → 每帧目标 `elong=clamp(|v|·0.000095·strength,0,0.38)·env`、
+  `dy=clamp(−vy·0.022·strength,±0.13h)·env`、`dx=clamp(−vx·0.016·strength,±0.10w)·env`、
+  `dw=−w·elong·0.42·dirY`、`dh=h·elong·(0.35+0.65·dirY)`、`dr=r·elong·0.85`；五项各由闭式弹簧跟随
+  （`fluidResponse`：Liquid 0.13s、iOS26 0.18s、其余 0.20s÷倍率；`fluidDamping`：Liquid 0.62 其余 0.86）；
+  `strength = morphLag×1.5`，`env = sin(πp)^0.8`（两端严格归零）。会话间隔 >180ms 或动画类型切换重置。
   只对图标飞行类动画生效（`OPEN_FROM_HOME / CLOSE_TO_HOME / CLOSE_TO_HOME_CENTER / CLOSE_TO_DRAG /
-  CLOSE_FROM_FEED / OPEN_FROM_ELEMENT`）。hook 与 `MorphPreviewView` 必须保持同一套公式（改一处改两处）。
+  CLOSE_FROM_FEED / OPEN_FROM_ELEMENT`）。
+- genie 预览：`MorphPreviewView` 维护 9 行 × 5 根弹簧（位置/尺寸/圆角），每行 response × `Genie.rowFactor`
+  （打开 m=0.231 作用于全部弹簧，关闭 m=0.45 只作用于水平中心/宽度与圆角、纵向保持窗口自身节奏），
+  每帧 `Genie.fit()` 拟合成顶/底两行 + √u 混合，再按行采样绘制锥形圆角窗口。
 
 ## 品牌资源
 
@@ -144,7 +152,7 @@ adb shell 'su -c "logcat -d -b crash -t 60" | grep FATAL
 
 ## 版本与发布
 
-- `apk/version.properties`：`version=1.0.0-beta.2`。`-beta.N`（N=1..8）→ versionCode = base+N；
+- `apk/version.properties`：`version=1.0.0-beta.3`。`-beta.N`（N=1..8）→ versionCode = base+N；
   正式版 `x.y.z` → base+9（`tools/version.py`）。同版本 beta 永远小于正式版，可直接覆盖安装。
 - 发布步骤：改 `version.properties` → 在 `CHANGELOG.md` 顶部加 `## [x.y.z] - YYYY-MM-DD` 小节 → 提交并
   `git push origin main`。CI 自动读取版本号：GitHub 上还没有 `v<version>` 的 Release 时自动补打标签并发布

@@ -12,7 +12,7 @@
 **Liquid Glass** 的动画参数，提供 `iOS 26`、`Liquid` 等 7 个预设。所有参数都能在自带设置页里开关和调节，
 写入后在桌面进程后台线程里约 0.7 秒刷新一次，下一次手势动画立即生效。
 
-当前版本：**1.0.0-beta.2**（见 [CHANGELOG.md](CHANGELOG.md)）。实测环境：小米 14（`houji`，
+当前版本：**1.0.0-beta.3**（见 [CHANGELOG.md](CHANGELOG.md)）。实测环境：小米 14（`houji`，
 OS3.0.302.0，Android 16 / API 36），Sukisu + LSPosed 2.2.2，桌面 `com.miui.home` RELEASE-7.50.06.2581。
 
 ---
@@ -22,11 +22,13 @@ OS3.0.302.0，Android 16 / API 36），Sukisu + LSPosed 2.2.2，桌面 `com.miui
 - **三组 hook（11 个）**：弹簧参数、手势背景模糊、变形；全部只在配置允许时改写，异常一律退回原厂。
 - **7 个预设**：原厂 / 跟手 / 弹性 / 柔和 / **iOS 26** / **Liquid** / 自定义；6 个滑块：响应倍率（**越大越快**）、
   阻尼倍率、阻尼覆盖、变形拉伸、流体拖尾、背景模糊倍率（弹簧三项仅在倍率模式下生效）。
-- **变形动画优化**：窗口与飞行图标共用同一份变形后的矩形/圆角（在 `onAnimUpdate` 入口只改一次），
-  平滑两端零斜率包络 + 非对称拉伸，以及一根独立的滞后弹簧做「流体拖尾」——点击打开、上滑收起全程轮廓一致。
-- **M3E 设置页**：悬浮胶囊底栏分三页 —— **主页**（Logo、总开关、变形预览、风格预设）、**调校**（弹簧手感、
-  变形与模糊、生效范围、重启/重置）、**关于**（检查更新、下载并自动拉起系统安装器、GitHub Release 历史版本列表、
-  诊断）。Monet 动态取色 + 深浅色、手写 M3E 组件（药丸开关、多行药丸选择、粗轨道滑块、32dp 大圆角卡片）。
+- **变形动画优化**：窗口与飞行图标共用同一份变形后的矩形/圆角（在 `onAnimUpdate` 入口只改一次）；
+  **流体拖尾**改为速度驱动的液态形变场（沿运动方向拉长、法向收窄、中心滞后、圆角放大，各由一根闭式弹簧带回，
+  Liquid 低阻尼回弹）；预览按 iOS genie 的 9 行模型绘制真正锥形窗口。
+- **M3E 设置页**：悬浮胶囊底栏分三页 —— **主页**（Logo、总开关、9 行 genie 变形预览、风格预设）、**调校**（弹簧手感、
+  变形与模糊、生效范围、重启/重置）、**关于**（检查更新、下载并自动拉起系统安装器、**自定义历史版本弹窗**、诊断）。
+  Monet 动态取色 + 深浅色、手写 M3E 组件（药丸开关、多行药丸选择、粗轨道滑块、32dp 大圆角卡片）；
+  适配 Android 16 预测式侧滑返回（关弹窗 → 回主页 → 退出）与状态栏（内容让位、深浅色图标自适应）。
 - **品牌图标**：桌面主标为设计稿图形标居中放在白色背景上（自适应图标 + 传统 PNG）；主页标题直接用透明底字标
   （深色主题用白色字标变体），不再垫白色底板。
 - **工程化**：无 Gradle（`apk/build.sh` 一键构建，固定调试签名）、GitHub Actions CI、按版本号自动发布
@@ -43,7 +45,7 @@ HyperOS 3 的上滑回桌面动画由系统桌面 `com.miui.home` 驱动：`Rect
 |---|---|---|---|
 | 弹簧参数 | `SpringParamsProvider$Companion#generateSpringBundlesByAnimType(AnimType, RectF, RectF)` 返回 `SpringParam[]` | 倍率模式：`response ÷ 响应倍率`（倍率越大越快）、`damping × 阻尼倍率`（或阻尼覆盖）；绝对弹簧组模式：按属性组直接替换为 iOS 26 / Liquid 的 (ζ, response) | 预设、响应倍率、阻尼倍率、阻尼覆盖、生效范围 |
 | 手势背景模糊 | `RecentBlurParams$Companion` 中 8 个返回 `RecentBlurParams` 的状态方法 | `blurRadius × 模糊倍率`（钳到 0–360 px） | 背景模糊 |
-| 窗口/图标变形 | `LocalWindowAnimImplementor.onAnimUpdate` 与 `FastLaunchLocalWindowAnimImplementor.onAnimUpdate` 的 `(RectF, progress, alpha, CornerRadii, cb)` | 在入口只改一次矩形与圆角：拖尾滞后弹簧混回 + 液态拉伸/圆角放大；应用窗口（任务表面缩放/裁剪）与 `FloatingIconView2` 飞行图标收到同一个圆角矩形 | 变形拉伸、流体拖尾 |
+| 窗口/图标变形 | `LocalWindowAnimImplementor.onAnimUpdate` 与 `FastLaunchLocalWindowAnimImplementor.onAnimUpdate` 的 `(RectF, progress, alpha, CornerRadii, cb)` | 在入口只改一次矩形与圆角：速度驱动的流体拖尾（沿运动拉长/法向收窄/中心滞后/圆角放大，闭式弹簧跟随）+ 液态拉伸；应用窗口与 `FloatingIconView2` 飞行图标收到同一个圆角矩形 | 变形拉伸、流体拖尾 |
 
 - `SpringParamsProvider` 同时被本地弹簧路径 `RectFSpringAnim` 与合成器弹簧路径 `SfWindowAnimImplementor`
   使用，支持 SF 动画的机型也能吃到弹簧调校（本机 `SfAnim is enabled: false`，走本地路径）。
@@ -108,9 +110,12 @@ HyperOS 3 的上滑回桌面动画由系统桌面 `com.miui.home` 驱动：`Rect
   两端点的值与斜率都为 0，起手和落位都不会跳变（beta.1 的 `p^0.6(1−p)^1.1` 在 p=0 斜率无穷大，会有起手跳变）。
 - **`Tuning.deform(w, h, r, s)`**：长边 ×(1+0.26s)、短边 ×(1−0.12s)，圆角 ×(1+0.45s) 且不超过短边一半。
   滑块 100% 时高 +26% / 宽 −12% / 圆角 +45%；Liquid（s=0.6）约 +15.6% / −7.2% / +27%。
-- **流体拖尾**：宽、高、圆角各有一根滞后弹簧（`Spring` 闭式求值；response 0.58s ÷ 响应倍率、ζ 0.90，Liquid 为 0.72），
-  每帧向当前矩形 `retarget`，把滞后差（钳到 ±18%，圆角 −22%…+35%）按 `流体拖尾 × e(p)` 混回**同一份**矩形与圆角，
-  窗口内容也跟着拖尾；帧间隔 >180ms 或动画类型切换时重置弹簧。两端点系数为 0，交接无跳变。
+- **流体拖尾**：按 iOS 26/27 genie 行模型（`core/Genie.java`）与博客的逐行弹簧思路，在单一图层能改的范围内
+  落成速度驱动的形变场：平滑速度 → 目标量「沿运动方向拉长（最多 +38%，法向收窄 ×0.42）」「中心逆运动滞后
+  （±13% 高）」「圆角放大（×0.85 拉长量）」，三项各由一根闭式弹簧（Liquid response 0.13s/ζ 0.62，其余
+  0.20s÷倍率/ζ 0.86）跟随，再乘两端归零的 `sin(πp)^0.8` 包络与 `Tuning.deform` 拉伸；会话间隔 >180ms
+  或动画类型切换时重置。真实桌面窗口在未替换合成器着色器的设备上只能以矩形飞行，因此桌面端表现为
+  窗口/图标同步的拉伸、滞后与回弹；设置页预览按 9 行逐行弹簧绘制完整 genie 锥形，作为效果参照。
 
 ## 品牌图标
 
@@ -147,13 +152,15 @@ ConfigProvider  content://com.mws.hypergesture.config  call("get") → Bundle（
 `ChipFlow` 多行药丸选择、弹簧驱动的药丸开关（拇指用与本项目相同的 `core/Spring` 闭式弹簧方程）、
 粗轨道滑块 + 读数药丸、药丸按钮。页面由**悬浮胶囊底栏**分成三页：
 
-- **主页**：透明底品牌字标（无白色底板）、总开关、变形预览画布（`ui/MorphPreviewView.java`：位置/尺寸/圆角按当前
-  预设换算，叠加滞后拖尾与拉伸，可按住拖动、松手看弹簧、闲置自动演示）、风格预设（两行药丸
+- **主页**：透明底品牌字标（无白色底板）、总开关、变形预览画布（`ui/MorphPreviewView.java`：9 行 genie 逐行弹簧，
+  每行位置/尺寸/圆角按当前预设与行因子换算，拟合成两行后按行采样绘制锥形窗口，可按住拖动、松手看弹簧、闲置自动演示）、风格预设（两行药丸
   `原厂 / 跟手 / 弹性 / 柔和` 与 `iOS 26 / Liquid / 自定义`，绝对弹簧组预设下方显示参数表）。
 - **调校**：弹簧手感（响应倍率 0.40–1.80×，**越大越快**；阻尼倍率、阻尼覆盖）、变形与模糊（变形拉伸 0–100%、
   流体拖尾 0–80%、背景模糊 0–2.00×）、生效范围（回到桌面 / 打开应用 / 拖拽与打断）、重启桌面进程、恢复原厂参数。
 - **关于**：应用信息与诊断；**软件更新**（检查更新、版本说明；有新版时可下载并自动拉起系统安装器）；
-  **历史版本**（GitHub Release 列表，可任选版本下载安装）；未授予「安装未知应用」时先跳转授权页，返回后自动继续安装。
+  **历史版本**（自定义弹窗 `HistoryPopup`：大圆角 M3E 卡片 + 遮罩、淡入上浮动画、内容自适应高度滚动，
+  每行任选版本下载安装）；未授予「安装未知应用」时先跳转授权页，返回后自动继续安装。
+  侧滑返回按「关闭历史弹窗 → 回到主页 → 退出」处理并跟手缩放；页面切换带滑动淡入；内容避让状态栏/刘海/导航栏。
   下载保存到 `cache/updates/HyperGesture-<version>.apk`，经只读 `ApkProvider`（`content://com.mws.hypergesture.apk`）
   以 `content://` URI + 读授权交给系统安装器；更新源为
   `https://api.github.com/repos/MogroWang/HyperGesture/releases`。
@@ -168,7 +175,7 @@ ConfigProvider  content://com.mws.hypergesture.config  call("get") → Bundle（
 adb install -r out/HyperGesture.apk
 ```
 
-版本号唯一来源 `apk/version.properties`（`version=1.0.0-beta.2`），由 `tools/version.py` 换算 versionCode：
+版本号唯一来源 `apk/version.properties`（`version=1.0.0-beta.3`），由 `tools/version.py` 换算 versionCode：
 `-beta.N` → base+N；正式版 `x.y.z` → base+9（同一版本 beta 永远小于正式版，可直接覆盖安装）。
 
 **CI**（`.github/workflows/build.yml`）：
@@ -189,8 +196,8 @@ adb install -r out/HyperGesture.apk
 发布流程（无需手动打标签）：
 
 ```bash
-# 1. 更新 apk/version.properties（beta 用 1.0.0-beta.2，正式版用 1.0.0）与 CHANGELOG.md
-git add -A && git commit -m "release: 1.0.0-beta.2"
+# 1. 更新 apk/version.properties（beta 用 1.0.0-beta.3，正式版用 1.0.0）与 CHANGELOG.md
+git add -A && git commit -m "release: 1.0.0-beta.3"
 # 2. 推送 main，CI 自动判断版本号、打标签并发布 pre-Release 或 Release
 git push origin main
 ```
@@ -235,7 +242,7 @@ HyperGesture/
 │           ├── core/  Spring · Tuning · SpringProfiles
 │           ├── rt/    Prefs · ConfigProvider · ConfigStore · MemoryPrefs · HLog · Updater · ApkProvider
 │           ├── xposed/ Module · Hooks · LauncherHooks · MorphDriver
-│           └── ui/    M3 · MorphPreviewView · SettingsActivity · AboutPage
+│           └── ui/    M3 · MorphPreviewView · SettingsActivity · AboutPage · HistoryPopup · AboutPage
 ├── tools/  version.py · svg2vd.py · gen_legacy_icons.js · changelog.py
 ├── docs/VERIFICATION.md
 └── out/HyperGesture.apk              构建产物（不入库）

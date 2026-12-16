@@ -37,6 +37,7 @@ final class AboutPage {
     private boolean loaded;
     private String error;
     private List<Updater.Release> releases;
+    private HistoryPopup historyPopup;
 
     private static final int DL_IDLE = 0;
     private static final int DL_RUNNING = 1;
@@ -122,7 +123,64 @@ final class AboutPage {
         }
         root.addView(buildHistoryCard());
         root.addView(buildDiagCard());
+        if (historyPopup != null && historyPopup.isShown()) {
+            historyPopup.refresh();
+        }
         return root;
+    }
+
+    /** 系统返回键 / 侧滑返回：历史版本弹窗打开时先关弹窗。 */
+    boolean dismissHistoryPopup() {
+        if (historyPopup != null && historyPopup.isShown()) {
+            historyPopup.dismiss();
+            return true;
+        }
+        return false;
+    }
+
+    private void openHistory() {
+        if (historyPopup == null) {
+            historyPopup = new HistoryPopup(act, m3, new HistoryPopup.Host() {
+                @Override
+                public List<Updater.Release> releases() {
+                    return releases;
+                }
+
+                @Override
+                public boolean loading() {
+                    return loading;
+                }
+
+                @Override
+                public String error() {
+                    return error;
+                }
+
+                @Override
+                public boolean downloadBusy() {
+                    return dlState == DL_RUNNING;
+                }
+
+                @Override
+                public boolean isDownloading(Updater.Release r) {
+                    return dlState == DL_RUNNING && dlRel == r;
+                }
+
+                @Override
+                public void install(Updater.Release r) {
+                    startDownload(r);
+                }
+
+                @Override
+                public void reload() {
+                    load();
+                }
+            });
+        }
+        historyPopup.show();
+        if (!loading && !loaded && error == null) {
+            load();
+        }
     }
 
     private LinearLayout newCard() {
@@ -402,114 +460,55 @@ final class AboutPage {
     private View buildHistoryCard() {
         LinearLayout card = newCard();
         card.addView(m3.title("历史版本"));
-        TextView sub = m3.body("以下版本来自 GitHub Releases（pre-Release 与正式版），点右侧「安装」即可下载对应 APK 并打开系统安装器。");
+        TextView sub = m3.body("从 GitHub Releases（Beta 预发布与正式版）选择任意版本，弹窗内一键下载对应 APK 并自动拉起系统安装器。");
         sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
         sub.setPadding(0, m3.dp(4), 0, m3.dp(6));
         card.addView(sub);
 
-        if (loading && releases.isEmpty()) {
-            card.addView(m3.body("正在获取版本列表…"));
-            return card;
-        }
-        if (error != null && releases.isEmpty()) {
-            card.addView(m3.action("重试获取", new View.OnClickListener() {
-                @Override
-                public void onClick(View v) {
-                    load();
-                }
-            }));
-            return card;
-        }
-        if (releases.isEmpty()) {
-            card.addView(m3.body("还没有发布记录。"));
-            return card;
-        }
-
-        int count = Math.min(releases.size(), 20);
-        for (int i = 0; i < count; i++) {
-            final Updater.Release r = releases.get(i);
-            if (i > 0) {
-                card.addView(m3.divider());
-            }
-            card.addView(buildReleaseRow(r));
-        }
-        return card;
-    }
-
-    private View buildReleaseRow(final Updater.Release r) {
         LinearLayout row = new LinearLayout(act);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(0, m3.dp(10), 0, m3.dp(10));
+        row.setPadding(0, m3.dp(6), 0, m3.dp(6));
 
         LinearLayout left = new LinearLayout(act);
         left.setOrientation(LinearLayout.VERTICAL);
-
-        LinearLayout head = new LinearLayout(act);
-        head.setOrientation(LinearLayout.HORIZONTAL);
-        head.setGravity(Gravity.CENTER_VERTICAL);
-        head.addView(m3.title(r.tag));
-
-        boolean current = r.code == BuildInfo.CODE || r.versionName.equals(BuildInfo.VERSION);
-        String badgeText = current ? "当前版本" : (r.isBeta() ? "Beta" : "正式版");
-        TextView badge = m3.text(badgeText, 11, current ? m3.onPrimaryContainer : m3.onSurfaceVariant, 600);
-        badge.setBackground(m3.shape(current ? m3.primaryContainer : m3.surfaceHighest, 999));
-        badge.setPadding(m3.dp(8), m3.dp(2), m3.dp(8), m3.dp(2));
-        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        blp.leftMargin = m3.dp(8);
-        head.addView(badge, blp);
-        left.addView(head);
-
-        StringBuilder meta = new StringBuilder();
-        if (r.date() != null && !r.date().isEmpty()) {
-            meta.append(r.date());
+        String summary;
+        if (loading && releases.isEmpty()) {
+            summary = "正在获取版本列表…";
+        } else if (error != null && releases.isEmpty()) {
+            summary = "获取失败：" + error;
+        } else if (releases.isEmpty()) {
+            summary = "还没有发布记录。";
+        } else {
+            Updater.Release top = releases.get(0);
+            summary = "共 " + releases.size() + " 个版本 · 最新 " + top.tag
+                    + (top.isBeta() ? "（Beta 预发布）" : "（正式版）");
         }
-        if (!r.sizeText().isEmpty()) {
-            meta.append(meta.length() > 0 ? " · " : "").append(r.sizeText());
-        }
-        if (r.name != null && !r.name.isEmpty() && !r.name.equals(r.tag)
-                && !r.name.equals("HyperGesture " + r.tag)) {
-            meta.append(meta.length() > 0 ? " · " : "").append(r.name);
-        }
-        if (meta.length() > 0) {
-            TextView m = m3.body(meta.toString());
-            m.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
-            m.setPadding(0, m3.dp(2), 0, 0);
-            left.addView(m);
-        }
-        String notes = excerpt(r.body, 240);
-        if (!notes.isEmpty()) {
-            TextView n = m3.body(notes);
-            n.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
-            n.setPadding(0, m3.dp(4), m3.dp(6), 0);
-            left.addView(n);
-        }
+        TextView st = m3.text(summary, 13.5f, m3.onSurface, 600);
+        left.addView(st);
+        TextView hint = m3.body("点击右侧按钮在自定义弹窗中浏览全部版本与说明");
+        hint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        hint.setPadding(0, m3.dp(3), 0, 0);
+        left.addView(hint);
+        row.addView(left, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        row.addView(left, llp);
-
-        final boolean busy = dlState == DL_RUNNING && dlRel == r;
-        TextView btn = m3.text(busy ? "下载中…" : "安装", 13.5f, m3.primary, 600);
+        TextView btn = m3.text(releases.isEmpty() ? "打开" : "查看（" + releases.size() + "）",
+                13f, m3.onPrimary, 600);
         btn.setGravity(Gravity.CENTER);
-        btn.setPadding(m3.dp(14), m3.dp(10), m3.dp(14), m3.dp(10));
-        btn.setBackground(m3.shape(m3.surfaceHigh, 999));
-        btn.setEnabled(dlState != DL_RUNNING);
-        btn.setAlpha(dlState == DL_RUNNING && !busy ? 0.45f : 1f);
+        btn.setPadding(m3.dp(16), m3.dp(10), m3.dp(16), m3.dp(10));
+        btn.setBackground(m3.shape(m3.primary, 999));
         btn.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                if (dlState != DL_RUNNING) {
-                    startDownload(r);
-                }
+                openHistory();
             }
         });
-        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        rlp.leftMargin = m3.dp(10);
-        row.addView(btn, rlp);
-        return row;
+        blp.leftMargin = m3.dp(10);
+        row.addView(btn, blp);
+        card.addView(row);
+        return card;
     }
 
     private View buildDiagCard() {

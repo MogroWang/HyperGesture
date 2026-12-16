@@ -10,6 +10,14 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
+import android.window.BackEvent;
+import android.window.OnBackAnimationCallback;
+import android.window.OnBackInvokedCallback;
+import android.window.OnBackInvokedDispatcher;
+import android.window.BackEvent;
+import android.window.OnBackAnimationCallback;
+import android.window.OnBackInvokedCallback;
+import android.window.OnBackInvokedDispatcher;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.widget.FrameLayout;
@@ -62,6 +70,7 @@ public final class SettingsActivity extends Activity {
     private M3.ChipFlow presetSeg;
     private TextView presetDescView;
     private AboutPage aboutPage;
+    private OnBackInvokedCallback backCallback;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -81,13 +90,92 @@ public final class SettingsActivity extends Activity {
             }
         });
         rebuild(0);
+        registerBack();
     }
 
     @Override
     protected void onResume() {
         super.onResume();
+        applyBarAppearance();
         if (aboutPage != null) {
             aboutPage.onResume();
+        }
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (backCallback != null) {
+            try {
+                getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(backCallback);
+            } catch (Throwable ignored) {
+            }
+            backCallback = null;
+        }
+        super.onDestroy();
+    }
+
+    /** Android 13+ 预测式返回（系统侧滑返回手势）：跟手缩放内容，松手后先关弹窗、再回主页、最后退出。 */
+    private void registerBack() {
+        try {
+            OnBackInvokedDispatcher dispatcher = getOnBackInvokedDispatcher();
+            backCallback = new OnBackAnimationCallback() {
+                @Override
+                public void onBackStarted(BackEvent e) {
+                }
+
+                @Override
+                public void onBackProgressed(BackEvent e) {
+                    float p = Math.max(0f, Math.min(1f, e.getProgress()));
+                    if (root != null) {
+                        root.setScaleX(1f - 0.05f * p);
+                        root.setScaleY(1f - 0.05f * p);
+                        root.setAlpha(1f - 0.16f * p);
+                    }
+                }
+
+                @Override
+                public void onBackCancelled() {
+                    resetBackVisual();
+                }
+
+                @Override
+                public void onBackInvoked() {
+                    resetBackVisual();
+                    if (!handleBack()) {
+                        finish();
+                    }
+                }
+            };
+            dispatcher.registerOnBackInvokedCallback(
+                    OnBackInvokedDispatcher.PRIORITY_DEFAULT, backCallback);
+        } catch (Throwable t) {
+            backCallback = null;
+        }
+    }
+
+    private void resetBackVisual() {
+        if (root == null) {
+            return;
+        }
+        root.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(140).start();
+    }
+
+    /** @return true 表示已在页内处理（关闭弹窗或回到主页），false 交给系统退出。 */
+    private boolean handleBack() {
+        if (aboutPage != null && aboutPage.dismissHistoryPopup()) {
+            return true;
+        }
+        if (page != PAGE_HOME) {
+            switchPage(PAGE_HOME);
+            return true;
+        }
+        return false;
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (!handleBack()) {
+            super.onBackPressed();
         }
     }
 
@@ -98,6 +186,11 @@ public final class SettingsActivity extends Activity {
         w.setNavigationBarContrastEnforced(false);
         w.setStatusBarContrastEnforced(false);
         w.setDecorFitsSystemWindows(false);
+        // 状态栏 / 刘海区域透明绘制，内容由 WindowInsets 让位
+        android.view.WindowManager.LayoutParams lp = w.getAttributes();
+        lp.layoutInDisplayCutoutMode = android.view.WindowManager.LayoutParams
+                .LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+        w.setAttributes(lp);
     }
 
     /** 系统栏深浅色要在 DecorView 装好之后才能设。 */
@@ -120,7 +213,7 @@ public final class SettingsActivity extends Activity {
         scroll = new ScrollView(this);
         scroll.setFillViewport(true);
         scroll.setBackgroundColor(m3.background);
-        scroll.setClipToPadding(false);
+        scroll.setClipToPadding(true);
         scroll.setVerticalScrollBarEnabled(false);
         scroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
 
@@ -146,7 +239,7 @@ public final class SettingsActivity extends Activity {
                 android.graphics.Insets bars = insets.getInsets(
                         WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
                 barsBottom = bars.bottom;
-                scroll.setPadding(0, bars.top, 0, 0);
+                scroll.setPadding(bars.left, bars.top, bars.right, 0);
                 content.setPadding(hpad, m3.dp(10), hpad,
                         m3.dp(28) + m3.dp(64) + m3.dp(16) + bars.bottom + m3.dp(14));
                 ViewGroup.LayoutParams lp = navBar.getLayoutParams();
@@ -226,6 +319,7 @@ public final class SettingsActivity extends Activity {
             scroll.smoothScrollTo(0, 0);
             return;
         }
+        int dir = target > page ? 1 : -1;
         pageScroll[page] = scroll.getScrollY();
         page = target;
         updateNav();
@@ -233,6 +327,11 @@ public final class SettingsActivity extends Activity {
             aboutPage.enter();
         }
         rebuild(pageScroll[page]);
+        if (content != null) {
+            content.setAlpha(0.35f);
+            content.setTranslationX(dir * dp(26));
+            content.animate().alpha(1f).translationX(0f).setDuration(220).start();
+        }
     }
 
     private int dp(float v) {
@@ -414,7 +513,7 @@ public final class SettingsActivity extends Activity {
 
     private View buildPreviewCard() {
         LinearLayout card = newCard();
-        card.addView(cardHeader("变形预览", "与系统手势共用同一套弹簧公式与拉伸曲线"));
+        card.addView(cardHeader("变形预览", "9 行 genie 逐行弹簧：与系统手势共用同一套公式"));
         MorphPreviewView preview = new MorphPreviewView(this, prefs);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(300));
@@ -560,7 +659,7 @@ public final class SettingsActivity extends Activity {
                     }
                 }));
         card.addView(m3.divider());
-        card.addView(m3.slider("流体拖尾", "宽、高、圆角各有一根滞后弹簧追随主弹簧，把滞后量按包络混回窗口与图标的共同矩形：收起时形状比窗口晚一拍，落位有余势；0% 关闭。",
+        card.addView(m3.slider("流体拖尾", "速度驱动的液态拖尾：沿运动方向拉长、法向收窄、中心逆着运动滞后、圆角同步放大，再各由一根闭式弹簧带回（Liquid 低阻尼会回弹）；预览里为 9 行 genie 锥形，系统窗口内同步作用于应用窗口与飞行图标。0% 关闭。",
                 prefs.morphLag(), 0f, 0.8f, "%", 100f, 0, new M3.FloatC() {
                     @Override
                     public void onChanged(float v) {

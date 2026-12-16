@@ -203,3 +203,34 @@ APK `out/HyperGesture.apk`（versionName `1.0.0-beta.2` / versionCode `10002`，
   `cache/updates/`；未授权时跳到「安装未知应用」页，授权返回后自动拉起系统安装器
   （`com.miui.securitycenter/.miuipath.ui.ConfirmStartActivity` 确认安装弹窗出现，界面显示更新包名与大小）。
 - 下载器改为手动跟随 GitHub 302 重定向并记录 `HyperGestureUpdate` 日志（自动跟随在设备上会读超时）。
+
+## 1.0.0-beta.3（2026-12-16 晚）
+
+环境：小米 14（houji，OS3.0.302.0 / Android 16），Sukisu + LSPosed 2.2.2，桌面 `com.miui.home`，
+APK `out/HyperGesture.apk`（versionName `1.0.0-beta.3` / versionCode `10003`）。
+
+### 流体拖尾 / 变形
+
+- 重做方案：桌面端为速度驱动的形变场（45ms 指数平滑速度 → 拉长/滞后/圆角目标，五根闭式弹簧跟随，
+  `sin(πp)^0.8` 两端归零包络 + `Tuning.deform`）；`SurfaceParams.applyTo` 的 `setStretchEffect` 方案经真机
+  实测对容器 leash 无效（原厂合成器需要 buffer 与逐行着色补丁），已移除；预览端按 `core/Genie.java` 9 行 genie
+  逐行弹簧绘制锥形窗口（两行最小二乘 + √u 混合 + 按行采样内容）。
+- 真机日志（Liquid 预设，`preset=5 / spring_profile=2 / morph_stretch=0.6 / morph_lag=0.45`）：
+  - `拖尾[OPEN_FROM_HOME/LocalWindowAnimImplementor] p=0.71 源 914×1733 拉长 31% 滞后 -25,-73 形变 797×2250 速度 2747,5828`
+  - 起点 `p=0.03 形变 228×239`、落位 `p=1.00 形变 1224×2814（滞后 0,0）`，两端回到原厂尺寸与位置。
+  - 录屏逐帧（`screenrecord` + AVAssetReader，104 fps）：打开中段窗口为明显拉长的圆角卡片，窗口与飞行图标
+    轮廓一致；收起方向日志 `CLOSE_TO_HOME p=0.10 源 291×587 拉长 4%`、落位 `169×164` 无跳变。
+  - 设置页预览录屏（120 fps）：自动演示打开/关闭时窗口呈锥形（图注 `genie 锥度 7%–9% · 拉伸 26%–40%`），
+    图标侧先收窄、底边保持窗口运动，与 `Genie` 行模型一致。
+- 崩溃缓冲区全程 0 条 FATAL。
+
+### 历史版本弹窗 / 侧滑返回 / 状态栏
+
+- 关于页「历史版本」卡片显示 `共 2 个版本 · 最新 v1.0.0-beta.2（Beta 预发布）`，点击「查看（2）」弹出
+  **自定义**浮层：遮罩 + M3E 大圆角卡片、标题/关闭按钮、两行版本（徽章、日期、大小、说明、安装按钮），
+  列表高度随内容收缩（布局验证 card 1110×1738，居中 y=533，顶部让位状态栏 134px）；点击「安装」进入下载
+  并拉起系统安装器（MIUI 确认 InstallerX 弹窗出现）。
+- 返回键顺序：弹窗打开 → 第一次返回关闭弹窗并停留关于页；第二次返回切回主页；第三次返回退出到桌面。
+  系统侧滑返回（`input swipe 3 1300 700 1300 250`）在调校页触发 `OnBackInvokedCallback` 回到主页，进程未退出。
+- 状态栏：内容裁切在状态栏下方（`clipToPadding=true` + insets），深浅色下状态栏图标与背景对比正常；
+  底部导航胶囊避让手势条高度。

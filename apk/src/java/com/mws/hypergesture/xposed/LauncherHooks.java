@@ -295,7 +295,7 @@ public final class LauncherHooks {
                                     RectF rect = (RectF) chain.getArg(0);
                                     float progress = ((Number) chain.getArg(1)).floatValue();
                                     Object radii = chain.getArg(3);
-                                    Object[] rep = MorphDriver.get().transform(rect, progress,
+                                    Object[] rep = MorphDriver.get().transform(self, rect, progress,
                                             radii, prefs, type);
                                     if (rep != null) {
                                         Object[] args = chain.getArgs().toArray();
