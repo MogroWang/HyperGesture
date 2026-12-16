@@ -107,6 +107,9 @@ public final class BuildInfo {
 EOF
 find "$SRC/java" -name '*.java' -print0 > "$WORK/java.list"
 printf '%s\0' "$WORK/gen-src/com/mws/hypergesture/rt/BuildInfo.java" >> "$WORK/java.list"
+# aapt2 生成的 R.java（设置页引用 R.drawable.logo_* / mipmap 图标）
+R_JAVA=$(find "$WORK/gen" -name 'R.java' | head -1)
+[ -n "$R_JAVA" ] && printf '%s\0' "$R_JAVA" >> "$WORK/java.list"
 # libxposed API 只在编译期需要，运行时由框架提供。
 xargs -0 javac -nowarn --release 11 \
   -cp "$AJAR:$LIBX" \

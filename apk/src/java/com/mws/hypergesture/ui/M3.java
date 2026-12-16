@@ -370,6 +370,87 @@ final class M3 {
         }
     }
 
+    /**
+     * 多行药丸选择（M3E 的 segmented / chip group）：每行 {@code columns} 个等宽药丸，
+     * 选中态填主色。预设变多后（7 个）比单行分段按钮更清楚，手指也更好点。
+     */
+    static final class ChipFlow extends LinearLayout {
+
+        private final M3 m;
+        private final TextView[] items;
+        private int selected;
+        IntC onChange;
+
+        ChipFlow(M3 m, String[] labels, int columns, int selected) {
+            super(m.ctx);
+            this.m = m;
+            this.selected = selected;
+            setOrientation(VERTICAL);
+            items = new TextView[labels.length];
+            int rows = (labels.length + columns - 1) / columns;
+            for (int r = 0; r < rows; r++) {
+                LinearLayout row = new LinearLayout(m.ctx);
+                row.setOrientation(HORIZONTAL);
+                LayoutParams rlp = new LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                if (r > 0) {
+                    rlp.topMargin = m.dp(6);
+                }
+                addView(row, rlp);
+                for (int col = 0; col < columns; col++) {
+                    final int index = r * columns + col;
+                    if (index >= labels.length) {
+                        View spacer = new View(m.ctx);
+                        row.addView(spacer, new LayoutParams(0, 1, 1f));
+                        continue;
+                    }
+                    TextView t = m.text(labels[index], 12.5f, m.onSurface, 600);
+                    t.setGravity(Gravity.CENTER);
+                    t.setPadding(m.dp(4), m.dp(10), m.dp(4), m.dp(10));
+                    t.setOnClickListener(new OnClickListener() {
+                        @Override
+                        public void onClick(View v) {
+                            if (index == selected) {
+                                return;
+                            }
+                            select(index);
+                            if (onChange != null) {
+                                onChange.onChanged(index);
+                            }
+                        }
+                    });
+                    LayoutParams lp = new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f);
+                    if (col > 0) {
+                        lp.leftMargin = m.dp(6);
+                    }
+                    row.addView(t, lp);
+                    items[index] = t;
+                }
+            }
+            apply();
+        }
+
+        /** 只改选中态，不回调。 */
+        void select(int index) {
+            if (index < 0 || index >= items.length) {
+                return;
+            }
+            selected = index;
+            apply();
+        }
+
+        private void apply() {
+            for (int i = 0; i < items.length; i++) {
+                if (items[i] == null) {
+                    continue;
+                }
+                boolean on = i == selected;
+                items[i].setBackground(m.shape(on ? m.primary : m.surfaceHigh, 999));
+                items[i].setTextColor(on ? m.onPrimary : m.onSurface);
+            }
+        }
+    }
+
     private GradientDrawable track() {
         GradientDrawable g = new GradientDrawable();
         g.setColor(blend(primary, surface, 0.70f));

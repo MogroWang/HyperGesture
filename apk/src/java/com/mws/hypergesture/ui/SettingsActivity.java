@@ -12,10 +12,13 @@ import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
+import com.mws.hypergesture.R;
+import com.mws.hypergesture.core.SpringProfiles;
 import com.mws.hypergesture.rt.BuildInfo;
 import com.mws.hypergesture.rt.Prefs;
 
@@ -34,7 +37,7 @@ public final class SettingsActivity extends Activity {
     private SharedPreferences sp;
     private ScrollView scroll;
     private LinearLayout content;
-    private M3.Segmented presetSeg;
+    private M3.ChipFlow presetSeg;
     private TextView presetDescView;
 
     @Override
@@ -170,10 +173,28 @@ public final class SettingsActivity extends Activity {
         TextView overline = m3.label("HYPEROS 3 · LSPOSED API 102");
         overline.setTextColor(m3.primary);
         head.addView(overline);
-        TextView title = m3.display("HyperGesture");
-        title.setPadding(0, dp(2), 0, dp(2));
-        head.addView(title);
-        head.addView(m3.body("系统手势动画调校：弹簧手感、窗口变形拉伸与手势背景模糊。改动即时生效，下一次手势动画就会用上新参数。"));
+        // 文字标（图形 + HyperGesture）：字标 "Hyper" 是黑色，深色模式下垫一块白色品牌底板保证可读
+        LinearLayout plate = new LinearLayout(this);
+        plate.setOrientation(LinearLayout.VERTICAL);
+        GradientDrawable bg = m3.shape(0xFFFFFFFF, 22);
+        bg.setStroke(Math.max(1, dp(0.8f)), M3.blend(m3.outline, 0xFFFFFFFF, 0.80f));
+        plate.setBackground(bg);
+        plate.setPadding(dp(14), dp(8), dp(14), dp(8));
+        ImageView wordmark = new ImageView(this);
+        wordmark.setImageResource(R.drawable.logo_wordmark);
+        wordmark.setAdjustViewBounds(true);
+        wordmark.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        int lw = dp(244);
+        int lh = Math.round(lw * 196f / 966f);
+        LinearLayout.LayoutParams wlp = new LinearLayout.LayoutParams(lw, lh);
+        wlp.topMargin = dp(8);
+        wlp.bottomMargin = dp(6);
+        head.addView(plate, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        plate.addView(wordmark, wlp);
+        TextView tagline = m3.body("系统手势动画调校：弹簧手感、iOS 26 风格的窗口变形与手势背景模糊。改动即时生效，下一次手势动画就会用上新参数。");
+        tagline.setPadding(0, dp(4), 0, 0);
+        head.addView(tagline);
         return head;
     }
 
@@ -221,10 +242,16 @@ public final class SettingsActivity extends Activity {
     private String summaryText() {
         StringBuilder b = new StringBuilder();
         b.append("当前预设：").append(Prefs.PRESET_NAMES[prefs.preset()]);
-        b.append(" · 响应 ×").append(fmt2(prefs.responseScale()));
-        float ov = prefs.dampingOverride();
-        b.append(" · 阻尼 ").append(ov > 0f ? "ζ " + fmt2(ov) + "（覆盖）" : "×" + fmt2(prefs.dampingScale()));
+        int profile = prefs.springProfile();
+        if (profile != 0) {
+            b.append(" · 弹簧 ").append(SpringProfiles.shortName(profile)).append(" 绝对弹簧组");
+        } else {
+            b.append(" · 响应 ×").append(fmt2(prefs.responseScale()));
+            float ov = prefs.dampingOverride();
+            b.append(" · 阻尼 ").append(ov > 0f ? "ζ " + fmt2(ov) + "（覆盖）" : "×" + fmt2(prefs.dampingScale()));
+        }
         b.append(" · 变形 ").append(Math.round(prefs.morphStretch() * 100f)).append("%");
+        b.append(" · 拖尾 ").append(Math.round(prefs.morphLag() * 100f)).append("%");
         b.append(" · 模糊 ×").append(fmt2(prefs.blurScale()));
         b.append("\n作用域 com.miui.home（含 :recents），参数在其后台线程每 0.7 秒刷新，改完直接做手势即可。若毫无变化：在 LSPosed 管理器启用 HyperGesture 并勾选「系统桌面」，再点下方「重启桌面进程」。");
         return b.toString();
@@ -249,7 +276,7 @@ public final class SettingsActivity extends Activity {
 
     private View buildPresetCard() {
         LinearLayout card = newCard();
-        presetSeg = new M3.Segmented(m3, Prefs.PRESET_NAMES, prefs.preset());
+        presetSeg = new M3.ChipFlow(m3, Prefs.PRESET_NAMES, 4, prefs.preset());
         presetSeg.onChange = new M3.IntC() {
             @Override
             public void onChanged(int v) {
@@ -268,8 +295,22 @@ public final class SettingsActivity extends Activity {
         card.addView(presetSeg, lp);
         presetDescView = m3.body(presetDesc(prefs.preset()));
         presetDescView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
-        presetDescView.setPadding(0, dp(2), 0, dp(8));
+        presetDescView.setPadding(0, dp(2), 0, dp(6));
         card.addView(presetDescView);
+        int profile = prefs.springProfile();
+        if (profile != 0) {
+            TextView label = m3.label("绝对弹簧组 · 阻尼比 ζ / response 秒（位置 · 尺寸 · 形状 · 透明度）");
+            label.setPadding(0, dp(4), 0, dp(4));
+            card.addView(label);
+            TextView table = m3.mono(SpringProfiles.describe(profile));
+            table.setTextColor(m3.onSurface);
+            table.setPadding(dp(12), dp(8), dp(12), dp(10));
+            table.setBackground(m3.shape(m3.surfaceHigh, 18));
+            LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            tlp.bottomMargin = dp(8);
+            card.addView(table, tlp);
+        }
         return card;
     }
 
@@ -278,9 +319,13 @@ public final class SettingsActivity extends Activity {
             case Prefs.PRESET_SNAPPY:
                 return "跟手：弹簧响应缩到 0.72×、阻尼略增，窗口更快落到图标上，落位干脆不拖尾。";
             case Prefs.PRESET_BOUNCY:
-                return "弹性：阻尼比改由 0.72 覆盖（欠阻尼），位置、尺寸、圆角落位时会过冲再回弹；同时打开 30% 液态变形拉伸与 1.1× 背景模糊。";
+                return "弹性：阻尼比改由 0.72 覆盖（欠阻尼），位置、尺寸、圆角落位时会过冲再回弹；30% 变形拉伸 + 15% 拖尾，模糊 ×1.10。";
             case Prefs.PRESET_SOFT:
                 return "柔和：响应放慢到 1.25×，过渡更缓，附带 15% 变形拉伸与 1.2× 背景模糊。";
+            case Prefs.PRESET_IOS26:
+                return "iOS 26：按 NothingKit 整理的 iOS 26 手势参数分组给弹簧 —— 关闭时位置 0.83/0.50s、尺寸 0.84/0.55s、形状 1.10/0.40s（位置先到、形状后到，窗口像被倒进图标），打开临界阻尼 ≈0.30s；45% 变形拉伸 + 32% 拖尾 + 1.1× 模糊。";
+            case Prefs.PRESET_LIQUID:
+                return "Liquid：Liquid Glass 式果冻形变（ζ 0.62–0.76、response 0.34–0.40s，|k|≈250–300），落位有明显但不散架的过冲回弹；60% 变形拉伸 + 45% 拖尾 + 1.15× 模糊。";
             case Prefs.PRESET_CUSTOM:
                 return "自定义：下面滑块调出来的组合。动任何滑块都会自动落到这一档。";
             case Prefs.PRESET_STOCK:
@@ -289,6 +334,15 @@ public final class SettingsActivity extends Activity {
         }
     }
 
+    /** 拖动弹簧倍率滑块：退回倍率模式并落到「自定义」。 */
+    private void markCustomMultiplier() {
+        if (prefs.springProfile() != 0) {
+            sp.edit().putInt(Prefs.K_SPRING_PROFILE, 0).apply();
+        }
+        markCustom();
+    }
+
+    /** 拖动变形 / 模糊 / 拖尾滑块：只把预设改成「自定义」，保留当前弹簧模式。 */
     private void markCustom() {
         if (prefs.preset() != Prefs.PRESET_CUSTOM) {
             sp.edit().putInt(Prefs.K_PRESET, Prefs.PRESET_CUSTOM).apply();
@@ -303,30 +357,38 @@ public final class SettingsActivity extends Activity {
 
     private View buildSpringCard() {
         LinearLayout card = newCard();
-        card.addView(m3.slider("响应倍率", "弹簧的响应时间倍率：< 1 更快更跟手，> 1 更慢更松弛。乘在系统每个属性的 response 上。",
+        if (prefs.springProfile() != 0) {
+            TextView note = m3.body("当前弹簧由「" + SpringProfiles.shortName(prefs.springProfile())
+                    + "」预设的绝对弹簧组驱动（见上方参数表）。拖动下面任一滑块会退回倍率模式并变为自定义。");
+            note.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+            note.setPadding(0, dp(12), 0, dp(2));
+            card.addView(note);
+            card.addView(m3.divider());
+        }
+        card.addView(m3.slider("响应倍率", "弹簧的响应时间倍率：< 1 更快更跟手，> 1 更慢更松弛。乘在系统每个属性的 response 上（仅倍率模式）。",
                 prefs.responseScale(), 0.40f, 1.80f, "×", 1f, 2, new M3.FloatC() {
                     @Override
                     public void onChanged(float v) {
                         Prefs.putFloat(sp, Prefs.K_RESPONSE_SCALE, v);
-                        markCustom();
+                        markCustomMultiplier();
                     }
                 }));
         card.addView(m3.divider());
-        card.addView(m3.slider("阻尼倍率", "阻尼比倍率：乘在系统原阻尼比上。< 1 更容易过冲回弹，> 1 更稳但可能发闷。",
+        card.addView(m3.slider("阻尼倍率", "阻尼比倍率：乘在系统原阻尼比上。< 1 更容易过冲回弹，> 1 更稳但可能发闷（仅倍率模式）。",
                 prefs.dampingScale(), 0.50f, 1.60f, "×", 1f, 2, new M3.FloatC() {
                     @Override
                     public void onChanged(float v) {
                         Prefs.putFloat(sp, Prefs.K_DAMPING_SCALE, v);
-                        markCustom();
+                        markCustomMultiplier();
                     }
                 }));
         card.addView(m3.divider());
-        card.addView(m3.slider("阻尼覆盖", "> 0 时直接指定阻尼比，不再乘倍率。0.70 左右过冲明显，1.00 为临界阻尼，0 表示不覆盖。",
+        card.addView(m3.slider("阻尼覆盖", "> 0 时直接指定阻尼比，不再乘倍率。0.70 左右过冲明显，1.00 为临界阻尼，0 表示不覆盖（仅倍率模式）。",
                 prefs.dampingOverride(), 0.00f, 1.20f, "", 1f, 2, new M3.FloatC() {
                     @Override
                     public void onChanged(float v) {
                         Prefs.putFloat(sp, Prefs.K_DAMPING_OVERRIDE, v);
-                        markCustom();
+                        markCustomMultiplier();
                     }
                 }));
         return card;
@@ -334,11 +396,20 @@ public final class SettingsActivity extends Activity {
 
     private View buildMorphCard() {
         LinearLayout card = newCard();
-        card.addView(m3.slider("变形拉伸", "飞行中段（进度 50% 附近）把窗口/图标沿长边拉长、短边收窄，并同步放大圆角，像液体被倒进图标；0% 为原厂形状。",
+        card.addView(m3.slider("变形拉伸", "飞行途中沿长边拉长、短边收窄并同步放大圆角（像液体被倒进图标）。包络偏向图标一侧（峰值在进度 35% 附近），两头归零，落位严丝合缝；0% 为原厂形状。",
                 prefs.morphStretch(), 0f, 1f, "%", 100f, 0, new M3.FloatC() {
                     @Override
                     public void onChanged(float v) {
                         Prefs.putFloat(sp, Prefs.K_MORPH_STRETCH, v);
+                        markCustom();
+                    }
+                }));
+        card.addView(m3.divider());
+        card.addView(m3.slider("流体拖尾", "图标矩形用一根自己的滞后弹簧追随窗口（类似 iOS genie 每行各有一根弹簧、比窗口晚一拍落位）：收起时有拖尾，落位后余势再弹一下；0% 关闭。",
+                prefs.morphLag(), 0f, 0.8f, "%", 100f, 0, new M3.FloatC() {
+                    @Override
+                    public void onChanged(float v) {
+                        Prefs.putFloat(sp, Prefs.K_MORPH_LAG, v);
                         markCustom();
                     }
                 }));
@@ -430,16 +501,30 @@ public final class SettingsActivity extends Activity {
 
     private View buildAboutCard() {
         LinearLayout card = newCard();
-        card.addView(cardHeader("关于与诊断", null));
+        // 卡片头：图形标 + 标题
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        head.setPadding(0, dp(8), 0, dp(4));
+        ImageView mark = new ImageView(this);
+        mark.setImageResource(R.drawable.logo_graphic);
+        mark.setAdjustViewBounds(true);
+        int mh = dp(22);
+        int mw = Math.round(mh * 175f / 196f);
+        LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(mw, mh);
+        mlp.rightMargin = dp(8);
+        head.addView(mark, mlp);
+        head.addView(m3.title("关于与诊断"));
+        card.addView(head);
         StringBuilder b = new StringBuilder();
         b.append("版本  ").append(BuildInfo.VERSION).append(" (").append(BuildInfo.CODE).append(")\n");
         b.append("框架  LSPosed / Vector · libxposed API 102\n");
         b.append("作用域  com.miui.home（含 :recents 子进程）\n");
         b.append("日志标签  HyperGesture\n");
         b.append("配置通道  ConfigProvider（只读）· 0.7 s 快照\n");
-        b.append("预览  SpringParamsProvider → 弹簧重调\n");
+        b.append("预览  SpringParamsProvider → 弹簧重调 / 弹簧组\n");
         b.append("      RecentBlurParams → 背景模糊\n");
-        b.append("      FloatingIconView2.update → 变形拉伸");
+        b.append("      FloatingIconView2.update → 变形拉伸 + 流体拖尾");
         TextView mono = m3.mono(b.toString());
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);

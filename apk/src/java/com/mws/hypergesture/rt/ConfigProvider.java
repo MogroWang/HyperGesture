@@ -44,7 +44,9 @@ public final class ConfigProvider extends ContentProvider {
             b.putFloat(Prefs.K_RESPONSE_SCALE, sp.getFloat(Prefs.K_RESPONSE_SCALE, Prefs.DEF_RESPONSE_SCALE));
             b.putFloat(Prefs.K_DAMPING_SCALE, sp.getFloat(Prefs.K_DAMPING_SCALE, Prefs.DEF_DAMPING_SCALE));
             b.putFloat(Prefs.K_DAMPING_OVERRIDE, sp.getFloat(Prefs.K_DAMPING_OVERRIDE, Prefs.DEF_DAMPING_OVERRIDE));
+            b.putInt(Prefs.K_SPRING_PROFILE, sp.getInt(Prefs.K_SPRING_PROFILE, Prefs.DEF_SPRING_PROFILE));
             b.putFloat(Prefs.K_MORPH_STRETCH, sp.getFloat(Prefs.K_MORPH_STRETCH, Prefs.DEF_MORPH_STRETCH));
+            b.putFloat(Prefs.K_MORPH_LAG, sp.getFloat(Prefs.K_MORPH_LAG, Prefs.DEF_MORPH_LAG));
             b.putFloat(Prefs.K_BLUR_SCALE, sp.getFloat(Prefs.K_BLUR_SCALE, Prefs.DEF_BLUR_SCALE));
             b.putBoolean(Prefs.K_SCOPE_CLOSE, sp.getBoolean(Prefs.K_SCOPE_CLOSE, true));
             b.putBoolean(Prefs.K_SCOPE_OPEN, sp.getBoolean(Prefs.K_SCOPE_OPEN, true));

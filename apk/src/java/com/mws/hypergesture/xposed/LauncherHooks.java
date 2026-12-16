@@ -7,6 +7,7 @@ import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
 
 import io.github.libxposed.api.XposedInterface;
+import com.mws.hypergesture.core.Spring;
 import com.mws.hypergesture.core.Tuning;
 import com.mws.hypergesture.rt.ConfigStore;
 import com.mws.hypergesture.rt.HLog;
@@ -143,8 +144,8 @@ public final class LauncherHooks {
                                 String key = (String) getKey.invoke(p);
                                 float d = ((Number) getDamping.invoke(p)).floatValue();
                                 float r = ((Number) getResponse.invoke(p)).floatValue();
-                                float nd = Tuning.damping(prefs, d);
-                                float nr = Tuning.response(prefs, r);
+                                float nd = Tuning.damping(prefs, name, key, d);
+                                float nr = Tuning.response(prefs, name, key, r);
                                 if (Math.abs(nd - d) > 1e-4f || Math.abs(nr - r) > 1e-4f) {
                                     Array.set(out, i, paramCtor.newInstance(key, nd, nr, 0f));
                                     if (changed == null) {
@@ -273,6 +274,14 @@ public final class LauncherHooks {
         return hooks.hook(update, "morph.icon", "FloatingIconView2.update", new Hooks.Body() {
             private long lastLog;
             private long lastSkip;
+            // 拖尾用的滞后弹簧与上一帧的输入（只在主线程的 update 回调里访问）
+            private final Spring lagW = new Spring();
+            private final Spring lagH = new Spring();
+            private final Spring lagR = new Spring();
+            private long lastNs;
+            private float lastW = -1f;
+            private float lastH = -1f;
+            private float lastR = -1f;
 
             @Override
             public Object intercept(XposedInterface.Chain chain) throws Throwable {
@@ -280,6 +289,7 @@ public final class LauncherHooks {
                 try {
                     Prefs prefs = ConfigStore.get();
                     if (!prefs.enabled() || !prefs.morphActive()) {
+                        lastNs = 0L;
                         long now0 = System.currentTimeMillis();
                         if (now0 - lastSkip > 5000L) {
                             lastSkip = now0;
@@ -289,50 +299,70 @@ public final class LauncherHooks {
                         RectF iconRect = (RectF) chain.getArg(0);
                         float progress = ((Number) chain.getArg(3)).floatValue();
                         float radius = ((Number) chain.getArg(4)).floatValue();
-                        float s = Tuning.stretch(prefs, progress);
-                        if (iconRect != null && !iconRect.isEmpty() && s > 0.002f) {
-                            // 复制一份再改：调用方可能持有原 RectF。
-                            RectF morphed = new RectF(iconRect);
-                            float w = morphed.width();
-                            float h = morphed.height();
-                            float cx = morphed.centerX();
-                            float cy = morphed.centerY();
-                            float grow = 1f + 0.38f * s;
-                            float squeeze = 1f - 0.20f * s;
-                            if (h >= w) {
-                                float nh = h * grow;
-                                float nw = w * squeeze;
-                                morphed.top = cy - nh / 2f;
-                                morphed.bottom = cy + nh / 2f;
-                                morphed.left = cx - nw / 2f;
-                                morphed.right = cx + nw / 2f;
+                        if (iconRect != null && !iconRect.isEmpty()) {
+                            float w0 = iconRect.width();
+                            float h0 = iconRect.height();
+                            float lg = 0f;
+                            float dw = 0f;
+                            float dh = 0f;
+                            float dr = 0f;
+                            if (prefs.morphLag() > 0.002f) {
+                                // 拖尾：图标矩形用一根自己的滞后弹簧追随窗口（类似 iOS genie 每行
+                                // 各有一根布局弹簧、落位比窗口晚一拍）。两端点包络为 0，交接无跳变。
+                                long nowNs = System.nanoTime();
+                                float lResp = Tuning.lagResponse(prefs, 0.58f);
+                                float lDamp = Tuning.lagDamping(prefs);
+                                boolean reset = lastNs == 0L || (nowNs - lastNs) > 300_000_000L
+                                        || Math.abs(w0 - lastW) > Math.max(w0, lastW) * 0.5f
+                                        || Math.abs(h0 - lastH) > Math.max(h0, lastH) * 0.5f
+                                        || Math.abs(radius - lastR) > Math.max(radius, lastR) * 0.5f + 6f;
+                                if (reset) {
+                                    lagW.start(w0, 0, w0, nowNs, lResp, lDamp);
+                                    lagH.start(h0, 0, h0, nowNs, lResp, lDamp);
+                                    lagR.start(radius, 0, radius, nowNs, lResp, lDamp);
+                                } else {
+                                    lagW.retarget(w0, nowNs, lResp, lDamp);
+                                    lagH.retarget(h0, nowNs, lResp, lDamp);
+                                    lagR.retarget(radius, nowNs, lResp, lDamp);
+                                }
+                                lastNs = nowNs;
+                                lastW = w0;
+                                lastH = h0;
+                                lastR = radius;
+                                lg = Tuning.lag(prefs, progress);
+                                dw = clamp((float) lagW.value() - w0, -w0 * 0.25f, w0 * 0.38f);
+                                dh = clamp((float) lagH.value() - h0, -h0 * 0.25f, h0 * 0.38f);
+                                dr = clamp((float) lagR.value() - radius, -radius * 0.3f, radius * 0.6f);
                             } else {
-                                float nw = w * grow;
-                                float nh = h * squeeze;
-                                morphed.left = cx - nw / 2f;
-                                morphed.right = cx + nw / 2f;
-                                morphed.top = cy - nh / 2f;
-                                morphed.bottom = cy + nh / 2f;
+                                lastNs = 0L;
                             }
-                            float nr = radius * (1f + 0.80f * s);
-                            float cap = Math.min(morphed.width(), morphed.height()) * 0.5f;
-                            if (nr > cap) {
-                                nr = cap;
-                            }
-                            if (nr < 0f) {
-                                nr = 0f;
-                            }
-                            Object[] arr = chain.getArgs().toArray();
-                            arr[0] = morphed;
-                            arr[4] = Float.valueOf(nr);
-                            newArgs = arr;
-                            long now = System.currentTimeMillis();
-                            if (now - lastLog > 1500L) {
-                                lastLog = now;
-                                HLog.i("变形拉伸[" + proc + "] 进度 " + fmt2(progress)
-                                        + " 强度 " + fmt2(s)
-                                        + " 高度 " + fmt(h) + "→" + fmt(morphed.height())
-                                        + " 圆角 " + fmt(radius) + "→" + fmt(nr));
+                            float st = Tuning.stretch(prefs, progress);
+                            float w1 = w0 + dw * lg;
+                            float h1 = h0 + dh * lg;
+                            float r1 = radius + dr * lg;
+                            float[] out = new float[3];
+                            Tuning.deform(w1, h1, r1, st, out);
+                            boolean stretchOn = st > 0.002f;
+                            boolean lagOn = lg > 0.002f && (Math.abs(dw) > 0.05f || Math.abs(dh) > 0.05f || Math.abs(dr) > 0.05f);
+                            if (stretchOn || lagOn) {
+                                RectF morphed = new RectF();
+                                morphed.left = iconRect.centerX() - out[0] / 2f;
+                                morphed.right = iconRect.centerX() + out[0] / 2f;
+                                morphed.top = iconRect.centerY() - out[1] / 2f;
+                                morphed.bottom = iconRect.centerY() + out[1] / 2f;
+                                Object[] arr = chain.getArgs().toArray();
+                                arr[0] = morphed;
+                                arr[4] = Float.valueOf(out[2]);
+                                newArgs = arr;
+                                long now = System.currentTimeMillis();
+                                if (now - lastLog > 1500L) {
+                                    lastLog = now;
+                                    HLog.i("变形拉伸[" + proc + "] 进度 " + fmt2(progress)
+                                            + " 拉伸 " + fmt2(st)
+                                            + " 拖尾 " + fmt2(lg)
+                                            + " 高度 " + fmt(h0) + "→" + fmt(out[1])
+                                            + " 圆角 " + fmt(radius) + "→" + fmt(out[2]));
+                                }
                             }
                         }
                     }
@@ -354,5 +384,9 @@ public final class LauncherHooks {
 
     private static String fmt2(float v) {
         return String.format(java.util.Locale.US, "%.2f", v);
+    }
+
+    private static float clamp(float v, float lo, float hi) {
+        return v < lo ? lo : (v > hi ? hi : v);
     }
 }

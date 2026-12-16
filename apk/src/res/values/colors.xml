@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 桌面主标：白色背景 + 居中图形标（见 drawable/ic_launcher_foreground.xml） -->
+    <color name="ic_launcher_background">#FFFFFFFF</color>
+</resources>

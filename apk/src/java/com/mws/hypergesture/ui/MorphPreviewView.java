@@ -35,6 +35,11 @@ final class MorphPreviewView extends View {
     private final Spring sw = new Spring();
     private final Spring sh = new Spring();
     private final Spring sr = new Spring();
+    // 拖尾：图标矩形/圆角各多一根滞后的弹簧，按流体拖尾系数混入主弹簧的结果
+    private final Spring lagW = new Spring();
+    private final Spring lagH = new Spring();
+    private final Spring lagR = new Spring();
+    private final float[] deformed = new float[3];
 
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint stroke = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -80,38 +85,26 @@ final class MorphPreviewView extends View {
             return;
         }
         initialized = true;
-        float resp = baseResponse();
-        float damp = baseDamping();
-        scx.start(lerp(iconCx(), fullCx(), progress), 0, lerp(iconCx(), fullCx(), progress), now, resp, damp);
-        scy.start(lerp(iconCy(), fullCy(), progress), 0, lerp(iconCy(), fullCy(), progress), now, resp, damp);
-        sw.start(lerp(iconSize(), fullW(), progress), 0, lerp(iconSize(), fullW(), progress), now, resp, damp);
-        sh.start(lerp(iconSize(), fullH(), progress), 0, lerp(iconSize(), fullH(), progress), now, resp, damp);
-        sr.start(lerp(iconRadius(), fullRadius(), progress), 0, lerp(iconRadius(), fullRadius(), progress), now, radiusResponse(), damp);
+        float w = lerp(iconSize(), fullW(), progress);
+        float h = lerp(iconSize(), fullH(), progress);
+        float r = lerp(iconRadius(), fullRadius(), progress);
+        scx.start(lerp(iconCx(), fullCx(), progress), 0, lerp(iconCx(), fullCx(), progress), now, resp("centerX"), damp("centerX"));
+        scy.start(lerp(iconCy(), fullCy(), progress), 0, lerp(iconCy(), fullCy(), progress), now, resp("centerY"), damp("centerY"));
+        sw.start(w, 0, w, now, resp("Width"), damp("Width"));
+        sh.start(h, 0, h, now, resp("Height"), damp("Height"));
+        sr.start(r, 0, r, now, resp("Radius"), damp("Radius"));
+        lagW.start(w, 0, w, now, Tuning.lagResponse(prefs, 0.58f), Tuning.lagDamping(prefs));
+        lagH.start(h, 0, h, now, Tuning.lagResponse(prefs, 0.58f), Tuning.lagDamping(prefs));
+        lagR.start(r, 0, r, now, Tuning.lagResponse(prefs, 0.58f), Tuning.lagDamping(prefs));
     }
 
-    // ---- 当前设置换算出的弹簧参数（与模块 hook 同一公式）
-    private float baseResponse() {
-        return 0.40f;
+    // ---- 当前设置换算出的弹簧参数（与模块 hook 同一公式；预览按「回到桌面」类别）
+    private float resp(String key) {
+        return Tuning.response(prefs, "CLOSE_TO_HOME", key, "Radius".equals(key) ? 0.34f : 0.40f);
     }
 
-    private float radiusResponse() {
-        return 0.34f;
-    }
-
-    private float baseDamping() {
-        return 0.90f;
-    }
-
-    private float resp() {
-        return Tuning.response(prefs, baseResponse());
-    }
-
-    private float radiusResp() {
-        return Tuning.response(prefs, radiusResponse());
-    }
-
-    private float damp() {
-        return Tuning.damping(prefs, baseDamping());
+    private float damp(String key) {
+        return Tuning.damping(prefs, "CLOSE_TO_HOME", key, 0.90f);
     }
 
     // ---- 几何
@@ -162,31 +155,34 @@ final class MorphPreviewView extends View {
 
     // ---- 目标切换
     private void startTarget(long now) {
-        float resp = resp();
-        float respR = radiusResp();
-        float d = damp();
-        scx.retarget(lerp(iconCx(), fullCx(), targetP), now, resp, d);
-        scy.retarget(lerp(iconCy(), fullCy(), targetP), now, resp, d);
-        sw.retarget(lerp(iconSize(), fullW(), targetP), now, resp, d);
-        sh.retarget(lerp(iconSize(), fullH(), targetP), now, resp, d);
-        sr.retarget(lerp(iconRadius(), fullRadius(), targetP), now, respR, d);
+        scx.retarget(lerp(iconCx(), fullCx(), targetP), now, resp("centerX"), damp("centerX"));
+        scy.retarget(lerp(iconCy(), fullCy(), targetP), now, resp("centerY"), damp("centerY"));
+        sw.retarget(lerp(iconSize(), fullW(), targetP), now, resp("Width"), damp("Width"));
+        sh.retarget(lerp(iconSize(), fullH(), targetP), now, resp("Height"), damp("Height"));
+        sr.retarget(lerp(iconRadius(), fullRadius(), targetP), now, resp("Radius"), damp("Radius"));
     }
 
     private void setImmediate(float p, float vp, long now) {
         progress = p;
-        float resp = resp();
-        float respR = radiusResp();
-        float d = damp();
         float spanX = fullCx() - iconCx();
         float spanY = fullCy() - iconCy();
         float spanW = fullW() - iconSize();
         float spanH = fullH() - iconSize();
         float spanR = fullRadius() - iconRadius();
-        scx.start(lerp(iconCx(), fullCx(), p), vp * spanX, lerp(iconCx(), fullCx(), p), now, resp, d);
-        scy.start(lerp(iconCy(), fullCy(), p), vp * spanY, lerp(iconCy(), fullCy(), p), now, resp, d);
-        sw.start(Math.max(1f, lerp(iconSize(), fullW(), p)), vp * spanW, Math.max(1f, lerp(iconSize(), fullW(), p)), now, resp, d);
-        sh.start(Math.max(1f, lerp(iconSize(), fullH(), p)), vp * spanH, Math.max(1f, lerp(iconSize(), fullH(), p)), now, resp, d);
-        sr.start(Math.max(0f, lerp(iconRadius(), fullRadius(), p)), vp * spanR, Math.max(0f, lerp(iconRadius(), fullRadius(), p)), now, respR, d);
+        float w = Math.max(1f, lerp(iconSize(), fullW(), p));
+        float h = Math.max(1f, lerp(iconSize(), fullH(), p));
+        float r = Math.max(0f, lerp(iconRadius(), fullRadius(), p));
+        scx.start(lerp(iconCx(), fullCx(), p), vp * spanX, lerp(iconCx(), fullCx(), p), now, resp("centerX"), damp("centerX"));
+        scy.start(lerp(iconCy(), fullCy(), p), vp * spanY, lerp(iconCy(), fullCy(), p), now, resp("centerY"), damp("centerY"));
+        sw.start(w, vp * spanW, w, now, resp("Width"), damp("Width"));
+        sh.start(h, vp * spanH, h, now, resp("Height"), damp("Height"));
+        sr.start(r, vp * spanR, r, now, resp("Radius"), damp("Radius"));
+        // 手指直接控制形状时没有拖尾：滞后弹簧贴着当前形状重置
+        float lr = Tuning.lagResponse(prefs, 0.58f);
+        float ld = Tuning.lagDamping(prefs);
+        lagW.start(w, 0, w, now, lr, ld);
+        lagH.start(h, 0, h, now, lr, ld);
+        lagR.start(r, 0, r, now, lr, ld);
     }
 
     @Override
@@ -241,14 +237,11 @@ final class MorphPreviewView extends View {
                 } else {
                     targetP = progress < 0.5f ? 0f : 1f;
                 }
-                float resp = resp();
-                float respR = radiusResp();
-                float d = damp();
-                scx.start(scx.value(), v * (fullCx() - iconCx()), lerp(iconCx(), fullCx(), targetP), now, resp, d);
-                scy.start(scy.value(), v * (fullCy() - iconCy()), lerp(iconCy(), fullCy(), targetP), now, resp, d);
-                sw.start(sw.value(), v * (fullW() - iconSize()), lerp(iconSize(), fullW(), targetP), now, resp, d);
-                sh.start(sh.value(), v * (fullH() - iconSize()), lerp(iconSize(), fullH(), targetP), now, resp, d);
-                sr.start(sr.value(), v * (fullRadius() - iconRadius()), lerp(iconRadius(), fullRadius(), targetP), now, respR, d);
+                scx.start(scx.value(), v * (fullCx() - iconCx()), lerp(iconCx(), fullCx(), targetP), now, resp("centerX"), damp("centerX"));
+                scy.start(scy.value(), v * (fullCy() - iconCy()), lerp(iconCy(), fullCy(), targetP), now, resp("centerY"), damp("centerY"));
+                sw.start(sw.value(), v * (fullW() - iconSize()), lerp(iconSize(), fullW(), targetP), now, resp("Width"), damp("Width"));
+                sh.start(sh.value(), v * (fullH() - iconSize()), lerp(iconSize(), fullH(), targetP), now, resp("Height"), damp("Height"));
+                sr.start(sr.value(), v * (fullRadius() - iconRadius()), lerp(iconRadius(), fullRadius(), targetP), now, resp("Radius"), damp("Radius"));
                 lastAutoNs = now;
                 postInvalidateOnAnimation();
                 return true;
@@ -281,24 +274,39 @@ final class MorphPreviewView extends View {
 
         float cx = (float) scx.value();
         float cy = (float) scy.value();
-        float cw = Math.max(1f, (float) sw.value());
-        float ch = Math.max(1f, (float) sh.value());
-        float rad = Math.max(0f, (float) sr.value());
+        float baseW = Math.max(1f, (float) sw.value());
+        float baseH = Math.max(1f, (float) sh.value());
+        float baseR = Math.max(0f, (float) sr.value());
 
-        // 归一化进度：0 = 图标大小，1 = 全屏
-        float p = clamp((cw - iconSize()) / Math.max(1f, fullW() - iconSize()), 0f, 1f);
+        // 归一化进度：0 = 图标大小，1 = 全屏（用主弹簧的原始尺寸算，不受拖尾/拉伸影响）
+        float p = clamp((baseW - iconSize()) / Math.max(1f, fullW() - iconSize()), 0f, 1f);
+
+        // 拖尾：滞后弹簧追随主弹簧，按 Tuning.lag(prefs, p) 混入（与 hook 相同做法）
+        float cw = baseW;
+        float ch = baseH;
+        float rad = baseR;
+        float lagK = 0f;
+        if (prefs.morphLag() > 0.002f) {
+            float lResp = Tuning.lagResponse(prefs, 0.58f);
+            float lDamp = Tuning.lagDamping(prefs);
+            lagW.retarget(baseW, now, lResp, lDamp);
+            lagH.retarget(baseH, now, lResp, lDamp);
+            lagR.retarget(baseR, now, lResp, lDamp);
+            lagK = Tuning.lag(prefs, p);
+            float dw = clamp((float) lagW.value() - baseW, -baseW * 0.25f, baseW * 0.38f);
+            float dh = clamp((float) lagH.value() - baseH, -baseH * 0.25f, baseH * 0.38f);
+            float dr = clamp((float) lagR.value() - baseR, -baseR * 0.3f, baseR * 0.6f);
+            cw = baseW + dw * lagK;
+            ch = baseH + dh * lagK;
+            rad = baseR + dr * lagK;
+        }
+        // 液态拉伸：与 FloatingIconView2 的 hook 共用 Tuning.deform
         float stretch = Tuning.stretch(prefs, p);
         if (stretch > 0.002f) {
-            float grow = 1f + 0.38f * stretch;
-            float squeeze = 1f - 0.20f * stretch;
-            if (ch >= cw) {
-                ch *= grow;
-                cw *= squeeze;
-            } else {
-                cw *= grow;
-                ch *= squeeze;
-            }
-            rad = Math.min(rad * (1f + 0.80f * stretch), Math.min(cw, ch) * 0.5f);
+            Tuning.deform(cw, ch, rad, stretch, deformed);
+            cw = deformed[0];
+            ch = deformed[1];
+            rad = deformed[2];
         }
 
         // ---------- 背景（裁成圆角卡片）
@@ -342,9 +350,16 @@ final class MorphPreviewView extends View {
         c.restoreToCount(save);
 
         // ---------- 画布上的提示
-        String hint = stretch > 0.02f
-                ? "变形拉伸 " + Math.round(stretch * 100f) + "%"
-                : "按住上下拖 · 松手看弹簧";
+        String hint;
+        if (stretch > 0.02f && lagK > 0.02f) {
+            hint = "变形拉伸 " + Math.round(stretch * 100f) + "% · 拖尾 " + Math.round(lagK * 100f) + "%";
+        } else if (stretch > 0.02f) {
+            hint = "变形拉伸 " + Math.round(stretch * 100f) + "%";
+        } else if (lagK > 0.02f) {
+            hint = "流体拖尾 " + Math.round(lagK * 100f) + "%";
+        } else {
+            hint = "按住上下拖 · 松手看弹簧";
+        }
         paint.setTextSize(m.dpf(11.5f));
         paint.setTypeface(android.graphics.Typeface.create("sans-serif", android.graphics.Typeface.BOLD));
         paint.setColor(m.onSurface);
