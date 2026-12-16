@@ -81,12 +81,18 @@ echo "[1/5] aapt2 编译资源"
 "$AAPT2" compile --dir "$SRC/res" -o "$WORK/res.zip"
 
 echo "[2/5] aapt2 链接"
+# 空目录 git 不跟踪，干净检出时 assets 可能不存在；aapt2 对不存在的 -A 目录会直接报错。
+ASSETS="$SRC/assets"
+if [ ! -d "$ASSETS" ]; then
+  ASSETS="$WORK/assets"
+  mkdir -p "$ASSETS"
+fi
 "$AAPT2" link \
   -o "$WORK/base.apk" \
   -I "$AJAR" \
   --manifest "$SRC/AndroidManifest.xml" \
   -R "$WORK/res.zip" \
-  -A "$SRC/assets" \
+  -A "$ASSETS" \
   --java "$WORK/gen" \
   --min-sdk-version "$MIN_SDK" \
   --target-sdk-version "$TARGET_SDK" \
