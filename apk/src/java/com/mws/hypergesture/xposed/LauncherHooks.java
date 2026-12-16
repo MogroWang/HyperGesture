@@ -7,7 +7,6 @@ import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
 
 import io.github.libxposed.api.XposedInterface;
-import com.mws.hypergesture.core.Spring;
 import com.mws.hypergesture.core.Tuning;
 import com.mws.hypergesture.rt.ConfigStore;
 import com.mws.hypergesture.rt.HLog;
@@ -26,10 +25,10 @@ import com.mws.hypergesture.rt.Prefs;
  *       两条路径同时生效。</li>
  *   <li><b>手势背景模糊</b>：{@code RecentBlurParams$Companion} 的各状态参数
  *       （模糊半径、压暗、弹簧）。改返回值里的模糊半径，就是手势期间背景的模糊程度。</li>
- *   <li><b>图标变形拉伸</b>：{@code FloatingIconView2#update(RectF, RectF, float, float, float, …)}
- *       在飞行途中收到当前图标矩形、飞行进度与圆角半径。飞行中段（进度 0.5 附近）把图标矩形
- *       沿长边拉长、短边收窄并同步放大圆角，落位时自然回到原位 —— 这就是「倒进图标里」
- *       的液态变形。</li>
+ *   <li><b>窗口/图标变形</b>：{@code LocalWindowAnimImplementor.onAnimUpdate} 与
+ *       {@code FastLaunchLocalWindowAnimImplementor.onAnimUpdate} 每帧收到当前窗口矩形、进度与圆角；
+ *       {@link MorphDriver} 在入口只改写一次矩形与圆角（液态拉伸 + 滞后弹簧拖尾），应用窗口与飞行图标
+ *       （{@code FloatingIconView2}）拿到同一个变形后的圆角矩形，飞行全程轮廓一致。</li>
  * </ol>
  *
  * <p>所有改动都只在总开关打开、对应参数不是原厂值、且动画类型在「生效范围」里时才发生；
@@ -69,7 +68,7 @@ public final class LauncherHooks {
             HLog.e("安装模糊 hook 失败", t);
         }
         try {
-            if (installMorphHook(hooks, loader, proc)) {
+            if (installMorphHooks(hooks, loader, proc)) {
                 wrote++;
             }
         } catch (Throwable t) {
@@ -256,137 +255,72 @@ public final class LauncherHooks {
         return hooked > 0;
     }
 
-    // ---------------------------------------------------------------- 3. 变形拉伸
+    // ---------------------------------------------------------------- 3. 变形（拉伸 + 拖尾）
 
-    private static boolean installMorphHook(Hooks hooks, ClassLoader loader, final String proc) {
-        final Method update;
+    /**
+     * 变形统一在 onAnimUpdate 这一帧入口改写矩形与圆角：下游的<b>应用窗口</b>（ClipAnimationHelper
+     * 按矩形宽度等比缩放、按宽高比裁剪）与<b>悬浮图标</b>（FloatingIconView2）收到同一个变形后的
+     * rect 与圆角，飞行全程轮廓一致；不再额外改窗口表面矩阵（那会把已贴合的内容二次拉伸）。
+     */
+    private static boolean installMorphHooks(Hooks hooks, ClassLoader loader, final String proc) {
+        MorphDriver.ensureReflect(loader);
+        int ok = 0;
+        final Class<?> radiiClass;
+        final Class<?> callbackClass;
         try {
-            Class<?> view = Class.forName(CLS_FLOATING_ICON_VIEW, false, loader);
-            update = view.getDeclaredMethod("update",
-                    RectF.class, RectF.class,
-                    float.class, float.class, float.class,
-                    boolean.class, boolean.class, boolean.class, boolean.class,
-                    float.class);
+            radiiClass = Class.forName(
+                    "com.android.systemui.shared.recents.utilities.CornerRadii", false, loader);
+            callbackClass = Class.forName("com.miui.home.recents.anim.IValueCallBack", false, loader);
         } catch (Throwable t) {
-            HLog.w("没找到 FloatingIconView2.update（" + t + "）：跳过变形拉伸");
+            HLog.w("没找到变形所需的类（" + t + "）：跳过变形");
             return false;
         }
-        return hooks.hook(update, "morph.icon", "FloatingIconView2.update", new Hooks.Body() {
-            private long lastLog;
-            private long lastSkip;
-            // 拖尾用的滞后弹簧与上一帧的输入（只在主线程的 update 回调里访问）
-            private final Spring lagW = new Spring();
-            private final Spring lagH = new Spring();
-            private final Spring lagR = new Spring();
-            private long lastNs;
-            private float lastW = -1f;
-            private float lastH = -1f;
-            private float lastR = -1f;
-
-            @Override
-            public Object intercept(XposedInterface.Chain chain) throws Throwable {
-                Object[] newArgs = null;
-                try {
-                    Prefs prefs = ConfigStore.get();
-                    if (!prefs.enabled() || !prefs.morphActive()) {
-                        lastNs = 0L;
-                        long now0 = System.currentTimeMillis();
-                        if (now0 - lastSkip > 5000L) {
-                            lastSkip = now0;
-                            HLog.v("morph 未改写：" + prefs.describe());
-                        }
-                    } else {
-                        RectF iconRect = (RectF) chain.getArg(0);
-                        float progress = ((Number) chain.getArg(3)).floatValue();
-                        float radius = ((Number) chain.getArg(4)).floatValue();
-                        if (iconRect != null && !iconRect.isEmpty()) {
-                            float w0 = iconRect.width();
-                            float h0 = iconRect.height();
-                            float lg = 0f;
-                            float dw = 0f;
-                            float dh = 0f;
-                            float dr = 0f;
-                            if (prefs.morphLag() > 0.002f) {
-                                // 拖尾：图标矩形用一根自己的滞后弹簧追随窗口（类似 iOS genie 每行
-                                // 各有一根布局弹簧、落位比窗口晚一拍）。两端点包络为 0，交接无跳变。
-                                long nowNs = System.nanoTime();
-                                float lResp = Tuning.lagResponse(prefs, 0.58f);
-                                float lDamp = Tuning.lagDamping(prefs);
-                                boolean reset = lastNs == 0L || (nowNs - lastNs) > 300_000_000L
-                                        || Math.abs(w0 - lastW) > Math.max(w0, lastW) * 0.5f
-                                        || Math.abs(h0 - lastH) > Math.max(h0, lastH) * 0.5f
-                                        || Math.abs(radius - lastR) > Math.max(radius, lastR) * 0.5f + 6f;
-                                if (reset) {
-                                    lagW.start(w0, 0, w0, nowNs, lResp, lDamp);
-                                    lagH.start(h0, 0, h0, nowNs, lResp, lDamp);
-                                    lagR.start(radius, 0, radius, nowNs, lResp, lDamp);
-                                } else {
-                                    lagW.retarget(w0, nowNs, lResp, lDamp);
-                                    lagH.retarget(h0, nowNs, lResp, lDamp);
-                                    lagR.retarget(radius, nowNs, lResp, lDamp);
+        String[] implClasses = {
+                "com.miui.home.recents.anim.windowanim.LocalWindowAnimImplementor",
+                "com.miui.home.recents.anim.windowanim.FastLaunchLocalWindowAnimImplementor",
+        };
+        for (final String clsName : implClasses) {
+            try {
+                Class<?> c = Class.forName(clsName, false, loader);
+                Method m = c.getDeclaredMethod("onAnimUpdate",
+                        RectF.class, float.class, float.class, radiiClass, callbackClass);
+                boolean h = hooks.hook(m, "morph.update." + c.getSimpleName(),
+                        c.getSimpleName() + ".onAnimUpdate", new Hooks.Body() {
+                            @Override
+                            public Object intercept(XposedInterface.Chain chain) throws Throwable {
+                                try {
+                                    Prefs prefs = ConfigStore.get();
+                                    Object self = chain.getThisObject();
+                                    String type = MorphDriver.animTypeOf(self);
+                                    RectF rect = (RectF) chain.getArg(0);
+                                    float progress = ((Number) chain.getArg(1)).floatValue();
+                                    Object radii = chain.getArg(3);
+                                    Object[] rep = MorphDriver.get().transform(rect, progress,
+                                            radii, prefs, type);
+                                    if (rep != null) {
+                                        Object[] args = chain.getArgs().toArray();
+                                        args[0] = rep[0];
+                                        args[3] = rep[1];
+                                        return chain.proceed(args);
+                                    }
+                                } catch (Throwable t) {
+                                    HLog.w("变形计算失败，保持原厂形状：" + t);
+                                    MorphDriver.get().idle();
                                 }
-                                lastNs = nowNs;
-                                lastW = w0;
-                                lastH = h0;
-                                lastR = radius;
-                                lg = Tuning.lag(prefs, progress);
-                                dw = clamp((float) lagW.value() - w0, -w0 * 0.25f, w0 * 0.38f);
-                                dh = clamp((float) lagH.value() - h0, -h0 * 0.25f, h0 * 0.38f);
-                                dr = clamp((float) lagR.value() - radius, -radius * 0.3f, radius * 0.6f);
-                            } else {
-                                lastNs = 0L;
+                                return chain.proceed();
                             }
-                            float st = Tuning.stretch(prefs, progress);
-                            float w1 = w0 + dw * lg;
-                            float h1 = h0 + dh * lg;
-                            float r1 = radius + dr * lg;
-                            float[] out = new float[3];
-                            Tuning.deform(w1, h1, r1, st, out);
-                            boolean stretchOn = st > 0.002f;
-                            boolean lagOn = lg > 0.002f && (Math.abs(dw) > 0.05f || Math.abs(dh) > 0.05f || Math.abs(dr) > 0.05f);
-                            if (stretchOn || lagOn) {
-                                RectF morphed = new RectF();
-                                morphed.left = iconRect.centerX() - out[0] / 2f;
-                                morphed.right = iconRect.centerX() + out[0] / 2f;
-                                morphed.top = iconRect.centerY() - out[1] / 2f;
-                                morphed.bottom = iconRect.centerY() + out[1] / 2f;
-                                Object[] arr = chain.getArgs().toArray();
-                                arr[0] = morphed;
-                                arr[4] = Float.valueOf(out[2]);
-                                newArgs = arr;
-                                long now = System.currentTimeMillis();
-                                if (now - lastLog > 1500L) {
-                                    lastLog = now;
-                                    HLog.i("变形拉伸[" + proc + "] 进度 " + fmt2(progress)
-                                            + " 拉伸 " + fmt2(st)
-                                            + " 拖尾 " + fmt2(lg)
-                                            + " 高度 " + fmt(h0) + "→" + fmt(out[1])
-                                            + " 圆角 " + fmt(radius) + "→" + fmt(out[2]));
-                                }
-                            }
-                        }
-                    }
-                } catch (Throwable t) {
-                    HLog.w("变形参数计算失败，保持原厂形状：" + t);
-                    newArgs = null;
+                        });
+                if (h) {
+                    ok++;
                 }
-                if (newArgs == null) {
-                    return chain.proceed();
-                }
-                return chain.proceed(newArgs);
+            } catch (Throwable t) {
+                HLog.w("跳过 " + clsName + ".onAnimUpdate（" + t + "）");
             }
-        });
+        }
+        return ok > 0;
     }
 
     private static String fmt(float v) {
         return String.format(java.util.Locale.US, "%.3f", v);
-    }
-
-    private static String fmt2(float v) {
-        return String.format(java.util.Locale.US, "%.2f", v);
-    }
-
-    private static float clamp(float v, float lo, float hi) {
-        return v < lo ? lo : (v > hi ? hi : v);
     }
 }

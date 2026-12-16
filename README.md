@@ -12,21 +12,23 @@
 **Liquid Glass** 的动画参数，提供 `iOS 26`、`Liquid` 等 7 个预设。所有参数都能在自带设置页里开关和调节，
 写入后在桌面进程后台线程里约 0.7 秒刷新一次，下一次手势动画立即生效。
 
-当前版本：**1.0.0-beta.1**（见 [CHANGELOG.md](CHANGELOG.md)）。实测环境：小米 14（`houji`，
+当前版本：**1.0.0-beta.2**（见 [CHANGELOG.md](CHANGELOG.md)）。实测环境：小米 14（`houji`，
 OS3.0.302.0，Android 16 / API 36），Sukisu + LSPosed 2.2.2，桌面 `com.miui.home` RELEASE-7.50.06.2581。
 
 ---
 
 ## 特性
 
-- **三组 hook（10 个）**：弹簧参数、手势背景模糊、图标变形；全部只在配置允许时改写，异常一律退回原厂。
-- **7 个预设**：原厂 / 跟手 / 弹性 / 柔和 / **iOS 26** / **Liquid** / 自定义；6 个滑块：响应倍率、阻尼倍率、
-  阻尼覆盖、变形拉伸、流体拖尾、背景模糊倍率（弹簧三项仅在倍率模式下生效）。
-- **变形动画优化**：非对称钟形包络（峰值偏向图标一侧）、按长边拉长/短边收窄/圆角放大，以及一根独立的
-  滞后弹簧做「流体拖尾」（类似 iOS genie 每行各有一根弹簧、落位比窗口晚一拍）。
-- **M3E 设置页**：Monet 动态取色 + 深浅色、手写 Material 3 Expressive 组件（药丸开关、多行药丸选择、
-  粗轨道滑块、32dp 大圆角卡片）、可拖动的变形预览画布（与 hook 共用公式）。
-- **品牌图标**：桌面主标为设计稿图形标居中放在白色背景上（自适应图标 + 传统 PNG），设置页标题使用带文字图标。
+- **三组 hook（11 个）**：弹簧参数、手势背景模糊、变形；全部只在配置允许时改写，异常一律退回原厂。
+- **7 个预设**：原厂 / 跟手 / 弹性 / 柔和 / **iOS 26** / **Liquid** / 自定义；6 个滑块：响应倍率（**越大越快**）、
+  阻尼倍率、阻尼覆盖、变形拉伸、流体拖尾、背景模糊倍率（弹簧三项仅在倍率模式下生效）。
+- **变形动画优化**：窗口与飞行图标共用同一份变形后的矩形/圆角（在 `onAnimUpdate` 入口只改一次），
+  平滑两端零斜率包络 + 非对称拉伸，以及一根独立的滞后弹簧做「流体拖尾」——点击打开、上滑收起全程轮廓一致。
+- **M3E 设置页**：悬浮胶囊底栏分三页 —— **主页**（Logo、总开关、变形预览、风格预设）、**调校**（弹簧手感、
+  变形与模糊、生效范围、重启/重置）、**关于**（检查更新、下载并自动拉起系统安装器、GitHub Release 历史版本列表、
+  诊断）。Monet 动态取色 + 深浅色、手写 M3E 组件（药丸开关、多行药丸选择、粗轨道滑块、32dp 大圆角卡片）。
+- **品牌图标**：桌面主标为设计稿图形标居中放在白色背景上（自适应图标 + 传统 PNG）；主页标题直接用透明底字标
+  （深色主题用白色字标变体），不再垫白色底板。
 - **工程化**：无 Gradle（`apk/build.sh` 一键构建，固定调试签名）、GitHub Actions CI、按版本号自动发布
   pre-Release（beta）或正式 Release。
 
@@ -39,9 +41,9 @@ HyperOS 3 的上滑回桌面动画由系统桌面 `com.miui.home` 驱动：`Rect
 
 | 组 | 目标（`com.miui.home`） | 改写内容 | 对应设置 |
 |---|---|---|---|
-| 弹簧参数 | `SpringParamsProvider$Companion#generateSpringBundlesByAnimType(AnimType, RectF, RectF)` 返回 `SpringParam[]` | 倍率模式：`response × 响应倍率`、`damping × 阻尼倍率`（或阻尼覆盖）；绝对弹簧组模式：按属性组直接替换为 iOS 26 / Liquid 的 (ζ, response) | 预设、响应倍率、阻尼倍率、阻尼覆盖、生效范围 |
+| 弹簧参数 | `SpringParamsProvider$Companion#generateSpringBundlesByAnimType(AnimType, RectF, RectF)` 返回 `SpringParam[]` | 倍率模式：`response ÷ 响应倍率`（倍率越大越快）、`damping × 阻尼倍率`（或阻尼覆盖）；绝对弹簧组模式：按属性组直接替换为 iOS 26 / Liquid 的 (ζ, response) | 预设、响应倍率、阻尼倍率、阻尼覆盖、生效范围 |
 | 手势背景模糊 | `RecentBlurParams$Companion` 中 8 个返回 `RecentBlurParams` 的状态方法 | `blurRadius × 模糊倍率`（钳到 0–360 px） | 背景模糊 |
-| 图标变形 | `FloatingIconView2#update(RectF, RectF, float, float, float, boolean×4, float)`（10 参重载） | 滞后弹簧拖尾 + 液态拉伸/圆角放大，位置中心不变 | 变形拉伸、流体拖尾 |
+| 窗口/图标变形 | `LocalWindowAnimImplementor.onAnimUpdate` 与 `FastLaunchLocalWindowAnimImplementor.onAnimUpdate` 的 `(RectF, progress, alpha, CornerRadii, cb)` | 在入口只改一次矩形与圆角：拖尾滞后弹簧混回 + 液态拉伸/圆角放大；应用窗口（任务表面缩放/裁剪）与 `FloatingIconView2` 飞行图标收到同一个圆角矩形 | 变形拉伸、流体拖尾 |
 
 - `SpringParamsProvider` 同时被本地弹簧路径 `RectFSpringAnim` 与合成器弹簧路径 `SfWindowAnimImplementor`
   使用，支持 SF 动画的机型也能吃到弹簧调校（本机 `SfAnim is enabled: false`，走本地路径）。
@@ -49,17 +51,23 @@ HyperOS 3 的上滑回桌面动画由系统桌面 `com.miui.home` 驱动：`Rect
 - 返回数组必须用 `Array.newInstance(paramClass, len)` 构造为 `SpringParam[]`：libxposed 会校验 hook 回调
   返回值与声明类型一致，`Object[]` 会让桌面抛
   `ClassCastException: Return value's type from hook callback does not match the hooked method`。
+- 变形为什么不再 hook `FloatingIconView2`、也不再改窗口表面矩阵：桌面自己会把 `currentRect` 的宽高比用于
+  任务表面裁剪（窗口内容正好填满矩形），图标视图也按矩形与圆角绘制；只要在 `onAnimUpdate` 把同一份变形后的
+  rect/radii 交给下游，窗口与图标天然贴合。只改图标会让窗口不变，额外乘纵向矩阵会把已贴合的内容二次拉伸，
+  两者都会在点击打开 / 收起时出现两个形状（beta.1 的问题，beta.2 已移除）。
 
 ## 预设与 iOS 26 / Liquid 参数
 
-`Prefs.PRESET_VALUES`（依次：响应倍率、阻尼倍率、阻尼覆盖、变形拉伸、模糊倍率、流体拖尾、弹簧组）：
+`Prefs.PRESET_VALUES`（依次：响应倍率、阻尼倍率、阻尼覆盖、变形拉伸、模糊倍率、流体拖尾、弹簧组）。
+**响应倍率是速度倍率：数值越大越快**（`response = 原值 ÷ 倍率`，1.40× = 快 40%）；beta.1 的时间倍率旧配置
+在读取时自动取倒数迁移。
 
 | 预设 | 响应倍率 | 阻尼倍率 | 阻尼覆盖 | 变形拉伸 | 模糊倍率 | 流体拖尾 | 弹簧组 |
 |---|---|---|---|---|---|---|---|
 | 原厂 | 1.00 | 1.00 | 0 | 0% | 1.00 | 0% | 倍率 |
-| 跟手 | 0.72 | 1.05 | 0 | 0% | 1.00 | 0% | 倍率 |
-| 弹性 | 0.85 | 1.00 | 0.72 | 30% | 1.10 | 15% | 倍率 |
-| 柔和 | 1.25 | 1.00 | 0 | 15% | 1.20 | 0% | 倍率 |
+| 跟手 | 1.40 | 1.05 | 0 | 0% | 1.00 | 0% | 倍率 |
+| 弹性 | 1.18 | 1.00 | 0.72 | 30% | 1.10 | 15% | 倍率 |
+| 柔和 | 0.80 | 1.00 | 0 | 15% | 1.20 | 0% | 倍率 |
 | **iOS 26** | 1.00 | 1.00 | 0 | 45% | 1.10 | 32% | iOS 26 |
 | **Liquid** | 1.00 | 1.00 | 0 | 60% | 1.15 | 45% | Liquid |
 | 自定义 | 由滑块决定 | | | | | | 保留或退回倍率 |
@@ -93,22 +101,24 @@ HyperOS 3 的上滑回桌面动画由系统桌面 `com.miui.home` 驱动：`Rect
 
 `core/Tuning.java` 里的公式由 hook 与设置页预览共用：
 
-- **拉伸包络**：`e(p) = p^0.6 (1−p)^1.1 / peak`，`p∈[0,1]`（0 = 贴在图标上，1 = 全屏），峰值在 p≈0.353。
-  比对称的 `4p(1−p)` 更偏向图标一侧：收起时快落进图标的那一段、打开时刚离开图标的那一段变形最强；
-  `p=0` 与 `p=1` 严格归零，落位与真实图标严丝合缝。
-- **`Tuning.deform(w, h, r, s)`**：长边 ×(1+0.42s)、短边 ×(1−0.24s)，圆角 ×(1+0.85s) 且不超过短边一半。
-- **流体拖尾**：`FloatingIconView2.update` 每次收到当前图标矩形 `(w, h, r)` 时，用三根自己的滞后弹簧
-  （`Spring` 闭式求值；response 0.58s×倍率、ζ 0.90，Liquid 为 0.72）向当前值 `retarget`，把滞后差
-  （钳到 −25%…+38%）按 `流体拖尾 × e(p)` 混入当前形状再拉伸；调用中断超过 300ms 或尺寸突变 >50% 时重置弹簧。
-  效果是收起时拖尾、落位后余势再弹一下；两端点混合系数为 0，交接无跳变。
+- **统一样式与连续性**：在 `onAnimUpdate` 入口只改一次 `currentRect` 与 `CornerRadii`，应用窗口与飞行图标
+  共用同一份变形后的圆角矩形；只作用于图标飞行类动画（`OPEN_FROM_HOME / CLOSE_TO_HOME / CLOSE_TO_HOME_CENTER /
+  CLOSE_TO_DRAG / CLOSE_FROM_FEED / OPEN_FROM_ELEMENT`）。
+- **拉伸包络**：`e(p) = p² (1−p)^2.6 / peak`，`p∈[0,1]`（0 = 贴在图标上，1 = 全屏），峰值在 p≈0.435；
+  两端点的值与斜率都为 0，起手和落位都不会跳变（beta.1 的 `p^0.6(1−p)^1.1` 在 p=0 斜率无穷大，会有起手跳变）。
+- **`Tuning.deform(w, h, r, s)`**：长边 ×(1+0.26s)、短边 ×(1−0.12s)，圆角 ×(1+0.45s) 且不超过短边一半。
+  滑块 100% 时高 +26% / 宽 −12% / 圆角 +45%；Liquid（s=0.6）约 +15.6% / −7.2% / +27%。
+- **流体拖尾**：宽、高、圆角各有一根滞后弹簧（`Spring` 闭式求值；response 0.58s ÷ 响应倍率、ζ 0.90，Liquid 为 0.72），
+  每帧向当前矩形 `retarget`，把滞后差（钳到 ±18%，圆角 −22%…+35%）按 `流体拖尾 × e(p)` 混回**同一份**矩形与圆角，
+  窗口内容也跟着拖尾；帧间隔 >180ms 或动画类型切换时重置弹簧。两端点系数为 0，交接无跳变。
 
 ## 品牌图标
 
 - **桌面主标**：用图形标（`brand/hypergesture_graphic.svg`），居中放在**白色背景**上，高约 54/108 dp（落在自适应
   图标 66dp 安全区内）。`mipmap-anydpi-v26/ic_launcher.xml` 为自适应图标（白底 + `drawable/ic_launcher_foreground.xml` +
   monochrome），`mipmap-*dpi/ic_launcher.png`（48/72/96/144/192）与 `ic_launcher_round.png` 为传统兜底。
-- **带文字图标**（`brand/hypergesture_text.svg`）：`drawable/logo_wordmark.xml` 用于设置页顶部标题，垫白色品牌底板
-  （字标中 "Hyper" 为黑色，深色模式需要浅底）；`drawable/logo_graphic.xml` 用于「关于与诊断」卡片标题。
+- **主页标题**：直接使用透明底 `drawable/logo_wordmark.xml`（不再垫白色底板）；深色主题自动换用
+  `drawable/logo_wordmark_dark.xml`（Hyper 字标改白、品牌蓝提亮），详见 `AboutPage` 里的图形标。
 - 生成：`python3 tools/svg2vd.py` 把两个 SVG（仅 `M/L/C/Z` + 轴对齐 `translate/scale/flip`）的嵌套变换烘焙成
   VectorDrawable；`tools/gen_legacy_icons.js` 用 sharp 生成传统 PNG（仅换稿时手动跑一次，CI 不需要 Node）。
 
@@ -135,18 +145,18 @@ ConfigProvider  content://com.mws.hypergesture.config  call("get") → Bundle（
 
 纯 Android View 手写的一套 M3E 小组件（`ui/M3.java`）：Monet 动态取色 + 深浅色、32dp 大圆角卡片、
 `ChipFlow` 多行药丸选择、弹簧驱动的药丸开关（拇指用与本项目相同的 `core/Spring` 闭式弹簧方程）、
-粗轨道滑块 + 读数药丸、药丸按钮。
+粗轨道滑块 + 读数药丸、药丸按钮。页面由**悬浮胶囊底栏**分成三页：
 
-- **品牌标题**：带文字图标（白色品牌底板）+ 标语；**关于与诊断**卡片标题带图形标。
-- **总开关**：启用手势调校（即时生效）。
-- **变形预览**：可按住上下拖的 Canvas（`ui/MorphPreviewView.java`）：位置、尺寸、圆角按当前预设的弹簧组/倍率换算，
-  叠加滞后弹簧拖尾与拉伸（与 hook 共用 `Tuning`、`Spring`）；松手按速度决定回桌面/展开，闲置 2.6 秒后自动循环。
-- **风格预设**：两行药丸 `原厂 / 跟手 / 弹性 / 柔和` 与 `iOS 26 / Liquid / 自定义`；绝对弹簧组预设下方直接显示
-  参数表（ζ / response，打开/关闭/拖拽 × 四组）。
-- **弹簧手感**：响应倍率 0.40–1.80×、阻尼倍率 0.50–1.60×、阻尼覆盖 0.00–1.20。
-- **变形与模糊**：变形拉伸 0–100%、流体拖尾 0–80%、背景模糊 0–2.00×。
-- **生效范围**：回到桌面 / 打开应用 / 拖拽与打断（按 `RectFSpringAnim.AnimType` 名称分组）。
-- **操作**：重启桌面进程、恢复原厂参数。**关于与诊断**：版本、框架、作用域、日志标签、配置通道、hook 摘要。
+- **主页**：透明底品牌字标（无白色底板）、总开关、变形预览画布（`ui/MorphPreviewView.java`：位置/尺寸/圆角按当前
+  预设换算，叠加滞后拖尾与拉伸，可按住拖动、松手看弹簧、闲置自动演示）、风格预设（两行药丸
+  `原厂 / 跟手 / 弹性 / 柔和` 与 `iOS 26 / Liquid / 自定义`，绝对弹簧组预设下方显示参数表）。
+- **调校**：弹簧手感（响应倍率 0.40–1.80×，**越大越快**；阻尼倍率、阻尼覆盖）、变形与模糊（变形拉伸 0–100%、
+  流体拖尾 0–80%、背景模糊 0–2.00×）、生效范围（回到桌面 / 打开应用 / 拖拽与打断）、重启桌面进程、恢复原厂参数。
+- **关于**：应用信息与诊断；**软件更新**（检查更新、版本说明；有新版时可下载并自动拉起系统安装器）；
+  **历史版本**（GitHub Release 列表，可任选版本下载安装）；未授予「安装未知应用」时先跳转授权页，返回后自动继续安装。
+  下载保存到 `cache/updates/HyperGesture-<version>.apk`，经只读 `ApkProvider`（`content://com.mws.hypergesture.apk`）
+  以 `content://` URI + 读授权交给系统安装器；更新源为
+  `https://api.github.com/repos/MogroWang/HyperGesture/releases`。
 
 ## 构建、CI 与发布
 
@@ -158,7 +168,7 @@ ConfigProvider  content://com.mws.hypergesture.config  call("get") → Bundle（
 adb install -r out/HyperGesture.apk
 ```
 
-版本号唯一来源 `apk/version.properties`（`version=1.0.0-beta.1`），由 `tools/version.py` 换算 versionCode：
+版本号唯一来源 `apk/version.properties`（`version=1.0.0-beta.2`），由 `tools/version.py` 换算 versionCode：
 `-beta.N` → base+N；正式版 `x.y.z` → base+9（同一版本 beta 永远小于正式版，可直接覆盖安装）。
 
 **CI**（`.github/workflows/build.yml`）：
@@ -213,19 +223,19 @@ git push origin main
 ```
 HyperGesture/
 ├── README.md / CHANGELOG.md / AGENTS.md（agent.md → AGENTS.md）
-├── .github/workflows/build.yml      CI：构建 + 按版本发布
-├── brand/                           设计稿 SVG（图形标、带文字标）
+├── .github/workflows/build.yml      CI：构建 + 按版本自动发布
+├── brand/                           设计稿 SVG（图形标、带文字标及其白底版）
 ├── apk/
 │   ├── build.sh / version.properties / keys/ / libs/libxposed-api-102.jar
 │   └── src/
-│       ├── AndroidManifest.xml（Activity + 只读 ConfigProvider）
-│       ├── res/  drawable（logo_*、ic_launcher_foreground）、mipmap-*、values
+│       ├── AndroidManifest.xml（Activity + 只读 ConfigProvider + 只读 ApkProvider）
+│       ├── res/  drawable（logo_*、ic_launcher_foreground、ic_tab_*）、mipmap-*、values
 │       ├── resources/META-INF/xposed/{module.prop, java_init.list, scope.list}
 │       └── java/com/mws/hypergesture/
 │           ├── core/  Spring · Tuning · SpringProfiles
-│           ├── rt/    Prefs · ConfigProvider · ConfigStore · MemoryPrefs · HLog
-│           ├── xposed/ Module · Hooks · LauncherHooks
-│           └── ui/    M3 · MorphPreviewView · SettingsActivity
+│           ├── rt/    Prefs · ConfigProvider · ConfigStore · MemoryPrefs · HLog · Updater · ApkProvider
+│           ├── xposed/ Module · Hooks · LauncherHooks · MorphDriver
+│           └── ui/    M3 · MorphPreviewView · SettingsActivity · AboutPage
 ├── tools/  version.py · svg2vd.py · gen_legacy_icons.js · changelog.py
 ├── docs/VERIFICATION.md
 └── out/HyperGesture.apk              构建产物（不入库）

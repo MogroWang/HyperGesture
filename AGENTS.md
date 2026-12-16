@@ -31,15 +31,19 @@ python3 tools/version.py code 1.0.0-beta.1
 | `apk/version.properties` | 唯一版本号来源（`version=x.y.z` 或 `x.y.z-beta.N`） |
 | `apk/src/resources/META-INF/xposed/` | API 102 元数据：`module.prop`（min/target=102，staticScope=true）、`java_init.list`、`scope.list`（仅 `com.miui.home`） |
 | `apk/src/java/.../xposed/Module.java` | API 102 入口：`onModuleLoaded` / `onPackageLoaded` / `onPackageReady`，只对 `com.miui.home` 及其子进程生效 |
-| `.../xposed/LauncherHooks.java` | 三组 hook（见下），全部只在主线程调用；异常捕获后退回原厂 |
+| `.../xposed/LauncherHooks.java` | 三组 hook 的安装（弹簧 / 模糊 / 变形），异常捕获后退回原厂 |
+| `.../xposed/MorphDriver.java` | 变形引擎：onAnimUpdate 入口统一改写窗口与图标的矩形/圆角（拉伸 + 拖尾），反射适配 `CornerRadii` |
 | `.../core/Tuning.java` | 唯一换算公式：倍率 / 绝对弹簧组 → 实际 (ζ, response)；变形包络、拉伸 `deform()`、拖尾 `lag()`；hook 与预览共用 |
 | `.../core/SpringProfiles.java` | iOS 26 / Liquid 绝对弹簧组参数表（按 打开/关闭/拖拽 × 位置/尺寸/形状/透明度） |
 | `.../core/Spring.java` | 闭式求值阻尼弹簧（临界/欠/过阻尼），预览与拖尾用 |
-| `.../rt/Prefs.java` | 键名、默认值、预设表 `PRESET_VALUES`、派生判断、`describe()` 诊断 |
+| `.../rt/Prefs.java` | 键名、默认值、预设表 `PRESET_VALUES`、旧配置迁移 `migrate()`（`schema=2`）、派生判断、`describe()` 诊断 |
+| `.../rt/Updater.java` | 更新中心：拉取 GitHub Releases、解析版本号/APK 资产、手动跟随重定向下载 APK、校验 ZIP、拉起安装器/授权页 |
+| `.../rt/ApkProvider.java` | 只读 APK 通道 `content://com.mws.hypergesture.apk/updates/<name>.apk`（cache/updates 下的 .apk） |
 | `.../rt/ConfigProvider.java` / `MemoryPrefs.java` / `ConfigStore.java` | 只读配置通道：设置页 SharedPreferences → Bundle → 桌面进程 0.7s 快照（hook 只做 volatile 读） |
 | `.../rt/HLog.java` | 同时写 logcat 与 LSPosed 模块日志，标签 `HyperGesture` |
 | `.../ui/M3.java` | M3E 小组件：色板、卡片、`Pill` 开关、`ChipFlow`、`Segmented`、滑块、按钮 |
-| `.../ui/SettingsActivity.java` | 设置页：品牌标题、总开关、变形预览、预设、弹簧、变形/拖尾/模糊、生效范围、重启/恢复、关于 |
+| `.../ui/SettingsActivity.java` | 设置页宿主：悬浮底栏（主页 / 调校 / 关于）、主页（总开关/预览/预设）、调校页（弹簧/变形模糊/范围/重启重置） |
+| `.../ui/AboutPage.java` | 关于页：检查更新、下载 APK 并自动拉起安装器（含未知来源授权回流）、GitHub Release 历史版本列表、诊断 |
 | `.../ui/MorphPreviewView.java` | 预览画布：与 hook 共用弹簧/拖尾/拉伸逻辑，可拖动，闲置自动演示 |
 | `brand/*.svg` | 设计稿原件（图形标、带文字标）；`tools/svg2vd.py` 生成 `res/drawable/logo_*.xml`、`ic_launcher_foreground.xml`（不要把生成物手改） |
 | `tools/gen_legacy_icons.js` | 可选：用 sharp 重新生成 `mipmap-*dpi` PNG（需要 `NODE_PATH` 指向已装 sharp 的目录） |
@@ -55,9 +59,14 @@ python3 tools/version.py code 1.0.0-beta.1
    `SpringParam` 公开构造器 `(String key, float damping, float response, float impulse)`，getter `getKey/getDamping/getResponse`。
 2. **模糊**：`RecentBlurParams$Companion` 里所有返回 `RecentBlurParams` 的方法（反射扫描，当前 8 个）→ 用公开构造器
    `(blurRadius, dimming, dampingRatio, response)` 重建，只改模糊半径。
-3. **变形**：`FloatingIconView2.update(RectF, RectF, float, float, float, boolean×4, float)`（10 参；8 参重载会转发到它）。
-   `args[0]=iconRect, args[3]=progress(0..1), args[4]=radius`。先算拖尾混合（`Spring` 滞后弹簧，带连续性重置、
-   结果有界钳制），再用 `Tuning.deform` 做拉伸，最后 `chain.proceed(newArgs)`。
+3. **变形**：`LocalWindowAnimImplementor.onAnimUpdate(RectF, float, float, CornerRadii, IValueCallBack)` 与
+   `FastLaunchLocalWindowAnimImplementor.onAnimUpdate`（签名相同）。`args[0]=currentRect`、`args[1]=progress(0..1)`、
+   `args[3]=CornerRadii`（桌面私有类，用反射读写，构造器 `(float,float,float,float)`）。
+   在入口**只改一次** rect 与 radii（`MorphDriver.transform`：拖尾滞后弹簧混回 + `Tuning.deform` 拉伸），
+   再 `chain.proceed(newArgs)`。下游的应用窗口（`ClipAnimationHelper`：按宽度等比缩放 + 按 rect 宽高比裁剪）与
+   飞行图标（`FloatingIconView2.update`）都会自然收到同一份变形后的圆角矩形 —— **不要再单独 hook FloatingIconView2，
+   也不要额外改窗口表面矩阵**：桌面会按 rect 宽高比裁剪窗口内容，它本来就填满 rect；额外乘纵向矩阵会让冷启动/热启动
+   的窗口内容与图标卡片分成两个形状（beta.1 的跳变根因）。
 
 约定：
 
@@ -83,6 +92,9 @@ python3 tools/version.py code 1.0.0-beta.1
 
 - 预设索引：`0 原厂 / 1 跟手 / 2 弹性 / 3 柔和 / 4 iOS 26 / 5 Liquid / 6 自定义`。
   `PRESET_VALUES` 每行 7 个值：`response_scale, damping_scale, damping_override, morph_stretch, blur_scale, morph_lag, spring_profile`。
+- **响应倍率是速度倍率（越大越快）**：`Tuning.response = 原值 ÷ responseScale`，`Tuning.lagResponse` 同样除以它；
+  `PRESET_VALUES` 里跟手/弹性/柔和为 1.40 / 1.18 / 0.80。beta.1 及以前是时间倍率，`Prefs.migrate()` 在
+  `schema<2` 时把旧值取倒数并写入 `schema=2`（`SettingsActivity` 与 `ConfigProvider.call` 都会调用）。
 - `spring_profile`：`0` 倍率模式（原厂/跟手/弹性/柔和/自定义）；`1` iOS 26；`2` Liquid。非 0 时 `Tuning.response/damping`
   查 `SpringProfiles.TABLE`（覆盖系统原值），倍率保持 1/1/0。
 - 改弹簧倍率滑块 → 写 `K_SPRING_PROFILE=0` + 预设=自定义；改变形/模糊/拖尾滑块 → 只改预设=自定义（保留弹簧组）。
@@ -91,16 +103,20 @@ python3 tools/version.py code 1.0.0-beta.1
   `19-m7-ios27-calibration.md`、`FluidWindowHook.kt`（关闭：位置 0.8–0.86/0.45–0.55、尺寸 0.84/0.55、布局 1.1/0.425–0.375；
   打开：临界阻尼 0.30–0.34；genie 每行独立弹簧、图标侧先收窄）。Liquid 出处：同仓库 `03-spring-engine-math.md`
   （Liquid Glass：ζ 0.6–0.7 @ k≈250，速度弹簧 ζ 0.5 @ k=300）。
-- 变形公式：包络 `p^0.6(1-p)^1.1 / peak`（峰值 p≈0.353）；拉伸 `deform(w,h,r,s)`：长边 ×(1+0.42s)、短边 ×(1−0.24s)、
-  圆角 ×(1+0.85s) 且 ≤ 短边一半；拖尾：`lagW/lagH/lagR` 对当前图标矩形 `retarget`（response 0.58s×倍率、ζ 0.9 或 Liquid 0.72），
-  按 `morph_lag × envelope` 混合（差值钳到 ±25%/38%）。hook 与 `MorphPreviewView` 必须保持同一套公式（改一处改两处）。
+- 变形公式：平滑非对称钟形包络 `p²(1−p)^2.6 / peak`（峰值 p≈0.435，两端值与斜率都为 0，旧包络在起点斜率无穷大
+  会造成跳变）；拉伸 `deform(w,h,r,s)`：长边 ×(1+0.26s)、短边 ×(1−0.12s)、圆角 ×(1+0.45s) 且 ≤ 短边一半；
+  拖尾：`lagW/lagH/lagR` 对当前矩形 `retarget`（response 0.58s÷响应倍率、ζ 0.9 或 Liquid 0.72），按
+  `morph_lag × envelope` 混合（差值钳到 ±18% / 圆角 −22%…+35%）；会话间隔 >180ms 或动画类型切换重置。
+  只对图标飞行类动画生效（`OPEN_FROM_HOME / CLOSE_TO_HOME / CLOSE_TO_HOME_CENTER / CLOSE_TO_DRAG /
+  CLOSE_FROM_FEED / OPEN_FROM_ELEMENT`）。hook 与 `MorphPreviewView` 必须保持同一套公式（改一处改两处）。
 
 ## 品牌资源
 
 - 桌面图标：`mipmap-anydpi-v26/ic_launcher*.xml` = 白底（`@color/ic_launcher_background` = `#FFFFFFFF`）+ 居中图形标
   （`drawable/ic_launcher_foreground.xml`，108dp 画布，高 54dp）；`mipmap-*dpi/ic_launcher*.png` 为传统兜底。
-- 设置页标题：`drawable/logo_wordmark.xml`（带文字图标，白底品牌底板——"Hyper" 是黑字，深色模式必须垫白底）；
-  「关于与诊断」标题旁是 `drawable/logo_graphic.xml`。
+- 主页标题：透明底 `drawable/logo_wordmark.xml`，**不垫白色底板**；深色主题换用 `drawable/logo_wordmark_dark.xml`
+  （Hyper 字标改白、品牌蓝提亮）。About 页标题旁是 `drawable/logo_graphic.xml`。
+- 底栏图标：`drawable/ic_tab_home.xml`、`ic_tab_tune.xml`、`ic_tab_info.xml`（单色，代码里 setColorFilter）。
 - 更换设计稿：覆盖 `brand/*.svg` → `python3 tools/svg2vd.py` → 需要时重跑 `tools/gen_legacy_icons.js` → 真机看图标。
 
 ## 真机调试流程（adb + root）
@@ -115,7 +131,8 @@ adb shell 'su -c "logcat -d -b crash -t 60" | grep FATAL
 ```
 
 - 设置页 UI 坐标：`adb shell uiautomator dump /sdcard/w.xml && adb pull /sdcard/w.xml` 后按文本找 bounds。
-  预设药丸两行：第一行 原厂/跟手/弹性/柔和，第二行 iOS 26/Liquid/自定义。
+  悬浮底栏三项：主页 / 调校 / 关于（底栏是浮层，滚动内容可能被它压住，定位 chip 前先滚够或确认 bounds 不在底栏区域）。
+  预设药丸（主页）：两行 原厂/跟手/弹性/柔和、iOS 26/Liquid/自定义。
 - 模块日志同时进 logcat（tag `HyperGesture`）与 `/data/adb/lspd/log/modules_*.log`。logcat 默认缓冲小，必要时
   `adb shell 'logcat -G 16M; logcat -c'`。`HLog.v` 在 LSPosed 模块日志里默认被过滤。
 - LSPosed 数据库：`/data/adb/lspd/config/modules_config.db`，表 `modules` / `modules_state` / `scope`；
@@ -127,7 +144,7 @@ adb shell 'su -c "logcat -d -b crash -t 60" | grep FATAL
 
 ## 版本与发布
 
-- `apk/version.properties`：`version=1.0.0-beta.1`。`-beta.N`（N=1..8）→ versionCode = base+N；
+- `apk/version.properties`：`version=1.0.0-beta.2`。`-beta.N`（N=1..8）→ versionCode = base+N；
   正式版 `x.y.z` → base+9（`tools/version.py`）。同版本 beta 永远小于正式版，可直接覆盖安装。
 - 发布步骤：改 `version.properties` → 在 `CHANGELOG.md` 顶部加 `## [x.y.z] - YYYY-MM-DD` 小节 → 提交并
   `git push origin main`。CI 自动读取版本号：GitHub 上还没有 `v<version>` 的 Release 时自动补打标签并发布

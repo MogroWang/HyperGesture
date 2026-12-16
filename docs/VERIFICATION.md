@@ -168,3 +168,38 @@ shared_prefs: preset=5, spring_profile=2, morph_stretch=0.6, morph_lag=0.45, blu
 - 本轮所有构建与调试期间未出现 hook 拦截异常；桌面进程 pid 15557 全程稳定。
 
 （2026-12-16）
+
+## 1.0.0-beta.2（2026-12-16 晚）
+
+环境：小米 14（houji，OS3.0.302.0 / Android 16），Sukisu + LSPosed 2.2.2，桌面 `com.miui.home`，
+APK `out/HyperGesture.apk`（versionName `1.0.0-beta.2` / versionCode `10002`，SHA-256 `5ecb1aa4…`）。
+
+### 模块与 hook
+
+- 重启桌面后模块日志：`变形通道就绪：onAnimUpdate 同步改写窗口与图标的矩形/圆角`，
+  `已挂 LocalWindowAnimImplementor.onAnimUpdate`、`FastLaunchLocalWindowAnimImplementor.onAnimUpdate`，
+  `hook 成功 11，跳过 0，拦截体异常 0，生效 hook 组 3`；全程 crash buffer 无 FATAL。
+- 响应倍率（越大越快）：选「跟手」后 `response_scale=1.4`，桌面日志
+  `CLOSE_TO_HOME_CENTER：centerX ζ 0.900→0.945 r 0.300→0.214`（0.30 ÷ 1.4 = 0.214），
+  验证倍率越大 response 越小；旧配置迁移 `schema=2` 写入正常。
+- 变形（Liquid：stretch 0.6 / lag 0.45）：
+  - `OPEN_FROM_HOME 进度 0.07 拉伸 0.06 拖尾 0.04 宽 270→268 高 297→301 圆角 56.9→58.4`；
+    高峰 `进度 0.44 拉伸 0.36 拖尾 0.27 宽 635→542 高 993→1055 圆角 120.4→…`。
+  - `CLOSE_TO_HOME 进度 0.95 拉伸 0.00 拖尾 0.00 宽 207→207 高 240→241 圆角 43.1→43.3`（两端归零）。
+  - 只挂两个 `onAnimUpdate`；已移除 `FloatingIconView2.update` 与 `SurfaceParams.applyTo` 两个 hook
+    （后者额外乘纵向矩阵会把桌面已按矩形裁剪好的窗口内容二次拉伸，实测出现外层高卡片 + 内层矮黑窗的双形状）。
+- 真机录屏逐帧（`screenrecord` + AVAssetReader 抽帧，53–81 fps）：
+  - 冷启动点击设置图标（Liquid）：中段为单一完整的黑色圆角高卡片，窗口内容与卡片边缘完全贴合，无双层/缺口。
+  - 热启动上滑回桌面：Settings 列表内容随卡片一起收窄拉长，四角与内容填充一致，落位到桌面图标无跳变。
+  - 热启动点击打开：窗口从图标卡片连续放大到全屏，形状与圆角全程一致。
+
+### 设置页 / 更新中心
+
+- 悬浮胶囊底栏三页（主页 / 调校 / 关于）切换正常；主页 Logo 去掉白色底板，深色主题显示白色 Hyper 字标 +
+  提亮蓝色 Gesture（`logo_wordmark_dark`），浅色主题用原字标；三页滚动、滑块、预设切换均无崩溃。
+- 关于页：`检查更新` 拉到 GitHub Release `v1.0.0-beta.1`（Beta 预发布，2026-12-16，0.2 MB），
+  当前 1.0.0-beta.2 (10002) 高于远端时提示「尚未发布的本地版本」；历史版本卡片展示版本徽章、日期、大小与说明。
+- 历史版本下载与安装：点击 `安装` → 下载 `HyperGesture-1.0.0-beta.1.apk`（173 906 字节）到
+  `cache/updates/`；未授权时跳到「安装未知应用」页，授权返回后自动拉起系统安装器
+  （`com.miui.securitycenter/.miuipath.ui.ConfirmStartActivity` 确认安装弹窗出现，界面显示更新包名与大小）。
+- 下载器改为手动跟随 GitHub 302 重定向并记录 `HyperGestureUpdate` 日志（自动跟随在设备上会读超时）。

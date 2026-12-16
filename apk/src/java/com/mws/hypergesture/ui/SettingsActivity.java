@@ -12,6 +12,7 @@ import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
+import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -19,36 +20,75 @@ import android.widget.TextView;
 
 import com.mws.hypergesture.R;
 import com.mws.hypergesture.core.SpringProfiles;
-import com.mws.hypergesture.rt.BuildInfo;
 import com.mws.hypergesture.rt.Prefs;
 
 /**
- * HyperGesture 设置页（M3E 组件）。
+ * HyperGesture 设置页（M3E 组件）：悬浮底栏把选项分成「主页 / 调校 / 关于」三页。
  *
- * <p>所有参数直接写进 {@code hypergesture} 这个 SharedPreferences group —— 注入进程通过
- * API 102 的远程设置读到同一份。改完参数不需要重启桌面：下一次手势动画开始时
- * {@code SpringParamsProvider} / {@code RecentBlurParams} / {@code FloatingIconView2}
- * 的 hook 就会读到新值。只有总开关（决定装不装 hook）和生效范围之外的情况才需要重启桌面。
+ * <ul>
+ *   <li><b>主页</b>：品牌标题、总开关、变形预览、风格预设。</li>
+ *   <li><b>调校</b>：弹簧手感、变形与模糊、生效范围、重启与重置。</li>
+ *   <li><b>关于</b>：应用信息、检查更新 / 下载并打开安装器、GitHub Release 历史版本、诊断信息。</li>
+ * </ul>
+ *
+ * <p>所有参数写进 {@code hypergesture} SharedPreferences，桌面进程通过 ConfigProvider 每 0.7 s
+ * 读一次内存快照；参数改动即时生效，无需重启桌面。
  */
 public final class SettingsActivity extends Activity {
+
+    private static final int PAGE_HOME = 0;
+    private static final int PAGE_TUNE = 1;
+    private static final int PAGE_ABOUT = 2;
+    private static final String[] PAGE_LABELS = {"主页", "调校", "关于"};
+    private static final int[] PAGE_ICONS = {
+            R.drawable.ic_tab_home, R.drawable.ic_tab_tune, R.drawable.ic_tab_info};
 
     private M3 m3;
     private Prefs prefs;
     private SharedPreferences sp;
+
+    private FrameLayout root;
     private ScrollView scroll;
     private LinearLayout content;
+    private LinearLayout navBar;
+    private final LinearLayout[] navItems = new LinearLayout[3];
+    private final ImageView[] navIcons = new ImageView[3];
+    private final TextView[] navLabels = new TextView[3];
+    private int page = PAGE_HOME;
+    private final int[] pageScroll = new int[3];
+    private boolean navBuilt;
+    private int barsBottom;
+
     private M3.ChipFlow presetSeg;
     private TextView presetDescView;
+    private AboutPage aboutPage;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         prefs = Prefs.local(this);
         sp = prefs.raw();
+        Prefs.migrate(sp);
         m3 = new M3(this, prefs.dynamicColor());
         setupWindow();
         buildRoot();
-        rebuild();
+        aboutPage = new AboutPage(this, m3, new Runnable() {
+            @Override
+            public void run() {
+                if (!isFinishing() && !isDestroyed() && page == PAGE_ABOUT) {
+                    rebuild(scroll.getScrollY());
+                }
+            }
+        });
+        rebuild(0);
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (aboutPage != null) {
+            aboutPage.onResume();
+        }
     }
 
     private void setupWindow() {
@@ -60,7 +100,7 @@ public final class SettingsActivity extends Activity {
         w.setDecorFitsSystemWindows(false);
     }
 
-    /** 系统栏深浅色要在 DecorView 装好之后才能设（onCreate 里直接取 insetsController 是 null）。 */
+    /** 系统栏深浅色要在 DecorView 装好之后才能设。 */
     private void applyBarAppearance() {
         try {
             WindowInsetsController c = getWindow().getInsetsController();
@@ -74,6 +114,9 @@ public final class SettingsActivity extends Activity {
     }
 
     private void buildRoot() {
+        root = new FrameLayout(this);
+        root.setBackgroundColor(m3.background);
+
         scroll = new ScrollView(this);
         scroll.setFillViewport(true);
         scroll.setBackgroundColor(m3.background);
@@ -83,22 +126,113 @@ public final class SettingsActivity extends Activity {
 
         content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
-        int hpad = m3.dp(18);
-        content.setPadding(hpad, m3.dp(10), hpad, m3.dp(30));
+        final int hpad = m3.dp(18);
+        content.setPadding(hpad, m3.dp(10), hpad, m3.dp(110));
         scroll.addView(content, new ScrollView.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        root.addView(scroll, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        scroll.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
+        buildNav();
+        FrameLayout.LayoutParams nlp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, m3.dp(64),
+                Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        nlp.bottomMargin = m3.dp(16);
+        root.addView(navBar, nlp);
+
+        root.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
             @Override
             public WindowInsets onApplyWindowInsets(View v, WindowInsets insets) {
                 android.graphics.Insets bars = insets.getInsets(
                         WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
-                v.setPadding(0, bars.top, 0, bars.bottom);
+                barsBottom = bars.bottom;
+                scroll.setPadding(0, bars.top, 0, 0);
+                content.setPadding(hpad, m3.dp(10), hpad,
+                        m3.dp(28) + m3.dp(64) + m3.dp(16) + bars.bottom + m3.dp(14));
+                ViewGroup.LayoutParams lp = navBar.getLayoutParams();
+                if (lp instanceof FrameLayout.LayoutParams) {
+                    ((FrameLayout.LayoutParams) lp).bottomMargin = m3.dp(16) + bars.bottom;
+                    navBar.setLayoutParams(lp);
+                }
                 return insets;
             }
         });
-        setContentView(scroll);
+        setContentView(root);
         applyBarAppearance();
+    }
+
+    /** 悬浮胶囊底栏：三项，选中项是一块主色容器药丸。 */
+    private void buildNav() {
+        navBar = new LinearLayout(this);
+        navBar.setOrientation(LinearLayout.HORIZONTAL);
+        navBar.setGravity(Gravity.CENTER_VERTICAL);
+        navBar.setPadding(m3.dp(6), m3.dp(6), m3.dp(6), m3.dp(6));
+        GradientDrawable bg = m3.shape(m3.surfaceHigh, 999);
+        bg.setStroke(Math.max(1, m3.dp(0.9f)), M3.blend(m3.outline, m3.surfaceHigh, 0.78f));
+        navBar.setBackground(bg);
+        navBar.setElevation(m3.dpf(8f));
+        for (int i = 0; i < 3; i++) {
+            final int idx = i;
+            LinearLayout item = new LinearLayout(this);
+            item.setOrientation(LinearLayout.VERTICAL);
+            item.setGravity(Gravity.CENTER);
+            item.setPadding(m3.dp(10), m3.dp(4), m3.dp(10), m3.dp(4));
+            ImageView icon = new ImageView(this);
+            icon.setImageResource(PAGE_ICONS[i]);
+            LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(m3.dp(22), m3.dp(22));
+            item.addView(icon, ilp);
+            TextView label = m3.text(PAGE_LABELS[i], 11.5f, m3.onSurfaceVariant, 600);
+            label.setGravity(Gravity.CENTER);
+            LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            tlp.topMargin = m3.dp(2);
+            item.addView(label, tlp);
+            item.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    switchPage(idx);
+                }
+            });
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    m3.dp(88), ViewGroup.LayoutParams.MATCH_PARENT);
+            if (i > 0) {
+                lp.leftMargin = m3.dp(2);
+            }
+            navBar.addView(item, lp);
+            navItems[i] = item;
+            navIcons[i] = icon;
+            navLabels[i] = label;
+        }
+        navBuilt = true;
+        updateNav();
+    }
+
+    private void updateNav() {
+        if (!navBuilt) {
+            return;
+        }
+        for (int i = 0; i < 3; i++) {
+            boolean on = i == page;
+            navItems[i].setBackground(m3.shape(
+                    on ? m3.primaryContainer : Color.TRANSPARENT, 999));
+            int tint = on ? m3.onPrimaryContainer : m3.onSurfaceVariant;
+            navIcons[i].setColorFilter(tint);
+            navLabels[i].setTextColor(tint);
+        }
+    }
+
+    private void switchPage(int target) {
+        if (target == page) {
+            scroll.smoothScrollTo(0, 0);
+            return;
+        }
+        pageScroll[page] = scroll.getScrollY();
+        page = target;
+        updateNav();
+        if (page == PAGE_ABOUT && aboutPage != null) {
+            aboutPage.enter();
+        }
+        rebuild(pageScroll[page]);
     }
 
     private int dp(float v) {
@@ -133,31 +267,18 @@ public final class SettingsActivity extends Activity {
 
     // ---------------------------------------------------------------- 重建整页
 
-    private void rebuild() {
+    private void rebuild(int keepY) {
         if (scroll == null) {
             return;
         }
-        final int keepY = scroll.getScrollY();
         content.removeAllViews();
-        content.addView(buildHeader());
-        content.addView(buildMasterCard());
-
-        content.addView(buildPreviewCard());
-
-        content.addView(m3.section("风格预设"));
-        content.addView(buildPresetCard());
-
-        content.addView(m3.section("弹簧手感"));
-        content.addView(buildSpringCard());
-
-        content.addView(m3.section("变形与模糊"));
-        content.addView(buildMorphCard());
-
-        content.addView(m3.section("生效范围"));
-        content.addView(buildScopeCard());
-
-        content.addView(buildActionsCard());
-        content.addView(buildAboutCard());
+        if (page == PAGE_HOME) {
+            buildHomePage();
+        } else if (page == PAGE_TUNE) {
+            buildTunePage();
+        } else {
+            content.addView(aboutPage.build());
+        }
         scroll.post(new Runnable() {
             @Override
             public void run() {
@@ -166,34 +287,68 @@ public final class SettingsActivity extends Activity {
         });
     }
 
+    private void addSection(String title) {
+        content.addView(m3.section(title));
+    }
+
+    private void buildHomePage() {
+        content.addView(buildHeader());
+
+        content.addView(buildMasterCard());
+
+        content.addView(buildPreviewCard());
+
+        addSection("风格预设");
+        content.addView(buildPresetCard());
+    }
+
+    private void buildTunePage() {
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(LinearLayout.VERTICAL);
+        head.setPadding(dp(6), dp(18), dp(6), dp(8));
+        TextView overline = m3.label("TUNING · 调校");
+        overline.setTextColor(m3.primary);
+        head.addView(overline);
+        TextView title = m3.display("手势参数");
+        title.setPadding(0, dp(2), 0, dp(2));
+        head.addView(title);
+        head.addView(m3.body("按类别调弹簧手感、变形与模糊、生效范围；改动即时生效，下一次手势动画就会用上新参数。"));
+        content.addView(head);
+
+        addSection("弹簧手感");
+        content.addView(buildSpringCard());
+
+        addSection("变形与模糊");
+        content.addView(buildMorphCard());
+
+        addSection("生效范围");
+        content.addView(buildScopeCard());
+
+        content.addView(buildActionsCard());
+    }
+
     private View buildHeader() {
         LinearLayout head = new LinearLayout(this);
         head.setOrientation(LinearLayout.VERTICAL);
-        head.setPadding(dp(6), dp(12), dp(6), dp(12));
+        head.setPadding(dp(6), dp(14), dp(6), dp(12));
         TextView overline = m3.label("HYPEROS 3 · LSPOSED API 102");
         overline.setTextColor(m3.primary);
         head.addView(overline);
-        // 文字标（图形 + HyperGesture）：字标 "Hyper" 是黑色，深色模式下垫一块白色品牌底板保证可读
-        LinearLayout plate = new LinearLayout(this);
-        plate.setOrientation(LinearLayout.VERTICAL);
-        GradientDrawable bg = m3.shape(0xFFFFFFFF, 22);
-        bg.setStroke(Math.max(1, dp(0.8f)), M3.blend(m3.outline, 0xFFFFFFFF, 0.80f));
-        plate.setBackground(bg);
-        plate.setPadding(dp(14), dp(8), dp(14), dp(8));
+
+        // 直接用品牌字标（透明底）：深色主题换用白色字标变体，不再垫白色底板
         ImageView wordmark = new ImageView(this);
-        wordmark.setImageResource(R.drawable.logo_wordmark);
+        wordmark.setImageResource(m3.dark ? R.drawable.logo_wordmark_dark : R.drawable.logo_wordmark);
         wordmark.setAdjustViewBounds(true);
         wordmark.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        int lw = dp(244);
+        int lw = dp(250);
         int lh = Math.round(lw * 196f / 966f);
         LinearLayout.LayoutParams wlp = new LinearLayout.LayoutParams(lw, lh);
-        wlp.topMargin = dp(8);
-        wlp.bottomMargin = dp(6);
-        head.addView(plate, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        plate.addView(wordmark, wlp);
-        TextView tagline = m3.body("系统手势动画调校：弹簧手感、iOS 26 风格的窗口变形与手势背景模糊。改动即时生效，下一次手势动画就会用上新参数。");
-        tagline.setPadding(0, dp(4), 0, 0);
+        wlp.topMargin = dp(10);
+        wlp.bottomMargin = dp(8);
+        head.addView(wordmark, wlp);
+
+        TextView tagline = m3.body("系统手势动画调校：弹簧手感、与窗口同步的液态变形与手势背景模糊。改动即时生效，下一次手势动画就会用上新参数。");
+        tagline.setPadding(0, dp(2), 0, 0);
         head.addView(tagline);
         return head;
     }
@@ -246,14 +401,14 @@ public final class SettingsActivity extends Activity {
         if (profile != 0) {
             b.append(" · 弹簧 ").append(SpringProfiles.shortName(profile)).append(" 绝对弹簧组");
         } else {
-            b.append(" · 响应 ×").append(fmt2(prefs.responseScale()));
+            b.append(" · 响应速度 ×").append(fmt2(prefs.responseScale()));
             float ov = prefs.dampingOverride();
             b.append(" · 阻尼 ").append(ov > 0f ? "ζ " + fmt2(ov) + "（覆盖）" : "×" + fmt2(prefs.dampingScale()));
         }
         b.append(" · 变形 ").append(Math.round(prefs.morphStretch() * 100f)).append("%");
         b.append(" · 拖尾 ").append(Math.round(prefs.morphLag() * 100f)).append("%");
         b.append(" · 模糊 ×").append(fmt2(prefs.blurScale()));
-        b.append("\n作用域 com.miui.home（含 :recents），参数在其后台线程每 0.7 秒刷新，改完直接做手势即可。若毫无变化：在 LSPosed 管理器启用 HyperGesture 并勾选「系统桌面」，再点下方「重启桌面进程」。");
+        b.append("\n作用域 com.miui.home（含 :recents），参数在其后台线程每 0.7 秒刷新，改完直接做手势即可。若毫无变化：在 LSPosed 管理器启用 HyperGesture 并勾选「系统桌面」，再点「调校」页的「重启桌面进程」。");
         return b.toString();
     }
 
@@ -285,7 +440,7 @@ public final class SettingsActivity extends Activity {
                 } else {
                     Prefs.applyPreset(sp, v);
                 }
-                rebuild();
+                rebuild(scroll.getScrollY());
             }
         };
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
@@ -317,17 +472,17 @@ public final class SettingsActivity extends Activity {
     private static String presetDesc(int preset) {
         switch (preset) {
             case Prefs.PRESET_SNAPPY:
-                return "跟手：弹簧响应缩到 0.72×、阻尼略增，窗口更快落到图标上，落位干脆不拖尾。";
+                return "跟手：响应速度 ×1.40（response 缩到 0.72×）、阻尼略增，窗口更快落到图标上，落位干脆不拖尾。";
             case Prefs.PRESET_BOUNCY:
-                return "弹性：阻尼比改由 0.72 覆盖（欠阻尼），位置、尺寸、圆角落位时会过冲再回弹；30% 变形拉伸 + 15% 拖尾，模糊 ×1.10。";
+                return "弹性：响应速度 ×1.18，阻尼比改由 0.72 覆盖（欠阻尼），位置、尺寸、圆角落位时会过冲再回弹；30% 变形拉伸 + 15% 拖尾，模糊 ×1.10。";
             case Prefs.PRESET_SOFT:
-                return "柔和：响应放慢到 1.25×，过渡更缓，附带 15% 变形拉伸与 1.2× 背景模糊。";
+                return "柔和：响应速度 ×0.80（更慢更缓），附带 15% 变形拉伸与 1.2× 背景模糊。";
             case Prefs.PRESET_IOS26:
-                return "iOS 26：按 NothingKit 整理的 iOS 26 手势参数分组给弹簧 —— 关闭时位置 0.83/0.50s、尺寸 0.84/0.55s、形状 1.10/0.40s（位置先到、形状后到，窗口像被倒进图标），打开临界阻尼 ≈0.30s；45% 变形拉伸 + 32% 拖尾 + 1.1× 模糊。";
+                return "iOS 26：按 NothingKit 整理的 iOS 26 手势参数分组给弹簧 —— 关闭时位置 0.83/0.50s、尺寸 0.84/0.55s、形状 1.10/0.40s（位置先到、形状后到，窗口像被倒进图标），打开临界阻尼 ≈0.30s；配 45% 变形拉伸 + 32% 拖尾 + 1.1× 模糊，窗口与图标同一变形。";
             case Prefs.PRESET_LIQUID:
-                return "Liquid：Liquid Glass 式果冻形变（ζ 0.62–0.76、response 0.34–0.40s，|k|≈250–300），落位有明显但不散架的过冲回弹；60% 变形拉伸 + 45% 拖尾 + 1.15× 模糊。";
+                return "Liquid：Liquid Glass 式果冻形变（ζ 0.62–0.76、response 0.34–0.40s，|k|≈250–300），落位有明显但不散架的过冲回弹；配 60% 变形拉伸 + 45% 拖尾 + 1.15× 模糊。";
             case Prefs.PRESET_CUSTOM:
-                return "自定义：下面滑块调出来的组合。动任何滑块都会自动落到这一档。";
+                return "自定义：滑块调出来的组合。动任何滑块都会自动落到这一档。";
             case Prefs.PRESET_STOCK:
             default:
                 return "原厂：全部透传。模块挂在系统的参数入口上但不改任何数值，用来对照。";
@@ -359,13 +514,13 @@ public final class SettingsActivity extends Activity {
         LinearLayout card = newCard();
         if (prefs.springProfile() != 0) {
             TextView note = m3.body("当前弹簧由「" + SpringProfiles.shortName(prefs.springProfile())
-                    + "」预设的绝对弹簧组驱动（见上方参数表）。拖动下面任一滑块会退回倍率模式并变为自定义。");
+                    + "」预设的绝对弹簧组驱动（见主页预设参数表）。拖动下面任一滑块会退回倍率模式并变为自定义。");
             note.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
             note.setPadding(0, dp(12), 0, dp(2));
             card.addView(note);
             card.addView(m3.divider());
         }
-        card.addView(m3.slider("响应倍率", "弹簧的响应时间倍率：< 1 更快更跟手，> 1 更慢更松弛。乘在系统每个属性的 response 上（仅倍率模式）。",
+        card.addView(m3.slider("响应倍率（越大越快）", "速度倍率：> 1 更快更跟手（response = 原值 ÷ 倍率，1.4× = 快 40%），< 1 更慢更松。仅倍率模式生效。",
                 prefs.responseScale(), 0.40f, 1.80f, "×", 1f, 2, new M3.FloatC() {
                     @Override
                     public void onChanged(float v) {
@@ -396,7 +551,7 @@ public final class SettingsActivity extends Activity {
 
     private View buildMorphCard() {
         LinearLayout card = newCard();
-        card.addView(m3.slider("变形拉伸", "飞行途中沿长边拉长、短边收窄并同步放大圆角（像液体被倒进图标）。包络偏向图标一侧（峰值在进度 35% 附近），两头归零，落位严丝合缝；0% 为原厂形状。",
+        card.addView(m3.slider("变形拉伸", "飞行中段把窗口与飞行图标沿同一份圆角矩形同步拉长/收窄并放大圆角（平滑钟形包络，两端归零），窗口内容与图标不再各变各的；0% 为原厂形状。",
                 prefs.morphStretch(), 0f, 1f, "%", 100f, 0, new M3.FloatC() {
                     @Override
                     public void onChanged(float v) {
@@ -405,7 +560,7 @@ public final class SettingsActivity extends Activity {
                     }
                 }));
         card.addView(m3.divider());
-        card.addView(m3.slider("流体拖尾", "图标矩形用一根自己的滞后弹簧追随窗口（类似 iOS genie 每行各有一根弹簧、比窗口晚一拍落位）：收起时有拖尾，落位后余势再弹一下；0% 关闭。",
+        card.addView(m3.slider("流体拖尾", "宽、高、圆角各有一根滞后弹簧追随主弹簧，把滞后量按包络混回窗口与图标的共同矩形：收起时形状比窗口晚一拍，落位有余势；0% 关闭。",
                 prefs.morphLag(), 0f, 0.8f, "%", 100f, 0, new M3.FloatC() {
                     @Override
                     public void onChanged(float v) {
@@ -464,9 +619,7 @@ public final class SettingsActivity extends Activity {
             @Override
             public void onClick(View v) {
                 requestRestart();
-                if (actionHint != null) {
-                    actionHint.setText("已请求重启桌面：桌面会自动退出并重启（约 1 秒），回来后再做一次手势即可。");
-                }
+                rebuild(scroll.getScrollY());
             }
         });
         row.addView(restart);
@@ -475,7 +628,7 @@ public final class SettingsActivity extends Activity {
             public void onClick(View v) {
                 Prefs.resetTuning(sp);
                 hintText = "已恢复原厂参数与全部生效范围。";
-                rebuild();
+                rebuild(scroll.getScrollY());
             }
         });
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
@@ -483,6 +636,13 @@ public final class SettingsActivity extends Activity {
         lp.leftMargin = dp(10);
         row.addView(reset, lp);
         card.addView(row);
+        if (hintText == null || hintText.isEmpty()) {
+            if (restartHint) {
+                hintText = "已请求重启桌面：桌面会自动退出并重启（约 1 秒），回来后再做一次手势即可。";
+            } else {
+                hintText = "";
+            }
+        }
         actionHint = m3.body(hintText);
         actionHint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
         actionHint.setPadding(0, dp(6), 0, dp(8));
@@ -491,46 +651,14 @@ public final class SettingsActivity extends Activity {
     }
 
     private String hintText = "";
+    private boolean restartHint;
 
     private void requestRestart() {
+        restartHint = true;
+        hintText = "已请求重启桌面：桌面会自动退出并重启（约 1 秒），回来后再做一次手势即可。";
         sp.edit()
                 .putLong(Prefs.K_RESTART, System.currentTimeMillis())
                 .putString(Prefs.K_RESTART_PKG, "com.miui.home")
                 .apply();
-    }
-
-    private View buildAboutCard() {
-        LinearLayout card = newCard();
-        // 卡片头：图形标 + 标题
-        LinearLayout head = new LinearLayout(this);
-        head.setOrientation(LinearLayout.HORIZONTAL);
-        head.setGravity(Gravity.CENTER_VERTICAL);
-        head.setPadding(0, dp(8), 0, dp(4));
-        ImageView mark = new ImageView(this);
-        mark.setImageResource(R.drawable.logo_graphic);
-        mark.setAdjustViewBounds(true);
-        int mh = dp(22);
-        int mw = Math.round(mh * 175f / 196f);
-        LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(mw, mh);
-        mlp.rightMargin = dp(8);
-        head.addView(mark, mlp);
-        head.addView(m3.title("关于与诊断"));
-        card.addView(head);
-        StringBuilder b = new StringBuilder();
-        b.append("版本  ").append(BuildInfo.VERSION).append(" (").append(BuildInfo.CODE).append(")\n");
-        b.append("框架  LSPosed / Vector · libxposed API 102\n");
-        b.append("作用域  com.miui.home（含 :recents 子进程）\n");
-        b.append("日志标签  HyperGesture\n");
-        b.append("配置通道  ConfigProvider（只读）· 0.7 s 快照\n");
-        b.append("预览  SpringParamsProvider → 弹簧重调 / 弹簧组\n");
-        b.append("      RecentBlurParams → 背景模糊\n");
-        b.append("      FloatingIconView2.update → 变形拉伸 + 流体拖尾");
-        TextView mono = m3.mono(b.toString());
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.topMargin = dp(6);
-        lp.bottomMargin = dp(10);
-        card.addView(mono, lp);
-        return card;
     }
 }

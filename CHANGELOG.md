@@ -3,6 +3,48 @@
 本项目的所有重要变更都记录在此文件。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循语义化版本：正式版 `x.y.z`，预发布 `x.y.z-beta.N`。
 
+## [1.0.0-beta.2] - 2026-12-16
+
+### Added
+
+- **悬浮底栏与分页**：设置页改为 `主页 / 调校 / 关于` 三页悬浮胶囊底栏；主页放总开关、变形预览与风格预设，
+  调校页放弹簧手感、变形与模糊、生效范围、重启/重置；选项按类别归位。
+- **关于页与更新中心**：
+  - 「检查更新」从 `https://api.github.com/repos/MogroWang/HyperGesture/releases` 读取最新 Release，
+    与当前 versionCode 比较并展示版本说明、日期、大小。
+  - 「下载并安装」下载对应 APK 到缓存目录（手动跟随 GitHub 302 重定向、ZIP 魔数校验），完成后自动通过
+    自带的只读 `ApkProvider`（`content://com.mws.hypergesture.apk`）拉起系统安装器；未授予「安装未知应用」
+    时先跳转授权页，返回后自动继续打开安装器。
+  - **历史版本列表**：展示 GitHub 上的全部 Release（含 pre-Release），每个版本可单独下载并安装，
+    标注当前版本 / Beta / 正式版。
+- **主页 Logo 去掉白色底板**：直接使用透明底品牌字标，深色主题自动换用 `logo_wordmark_dark`
+  （Hyper 字标改白、品牌蓝提亮）；不再垫白色背景框。
+- 新增 `ic_tab_home / ic_tab_tune / ic_tab_info` 矢量图标、`INTERNET` 与 `REQUEST_INSTALL_PACKAGES` 权限。
+
+### Changed
+
+- **响应倍率语义改为「越大越快」**：`response = 原值 ÷ 响应倍率`（1.4× = 快 40%，0.8× = 慢 20%）；
+  跟手 / 弹性 / 柔和预设值相应换算为 1.40 / 1.18 / 0.80。旧版本（beta.1 及以前）的时间倍率在读取时
+  自动取倒数迁移（`schema=2`），不会把旧用户的速度调反。
+- 流体拖尾的滞后弹簧同样跟随响应倍率（倍率越大，拖尾弹簧收敛越快）。
+- 弹簧手感、变形与模糊滑块的说明与读数按新语义更新。
+
+### Fixed
+
+- **变形拉伸与流体拖尾彻底改为「窗口与图标同一份形状」**：
+  - 不再只改 `FloatingIconView2.update` 的图标矩形，改为在 `LocalWindowAnimImplementor.onAnimUpdate`
+    与 `FastLaunchLocalWindowAnimImplementor.onAnimUpdate` 入口只改一次 `currentRect` 与 `CornerRadii`：
+    应用窗口（任务表面的缩放/裁剪/圆角）与飞行图标收到同一个变形后的圆角矩形，打开/关闭/点击全程轮廓一致。
+  - 移除上一版对窗口表面的额外纵向矩阵放大：桌面本来就会按变形矩形的宽高比裁剪窗口，二次拉伸会让
+    窗口内容超出/跟不上图标卡片；去掉后冷启动与热启动的点击打开、上滑收起不再出现「图标一个形状、窗口另一个形状」的跳变。
+- **变形包络改为两端零斜率的平滑钟形** `p²(1−p)^2.6`（归一化到峰值 1，峰值 ≈0.435）：
+  修掉旧包络 `p^0.6(1−p)^1.1` 在起点斜率无穷大导致的起手跳变；幅度重新校准为
+  长边 ×(1+0.26s)、短边 ×(1−0.12s)、圆角 ×(1+0.45s)（滑块 100% 时高 +26% / 宽 −12% / 圆角 +45%），
+  Liquid 预设（s=0.6）下约为 +15.6% / −7.2% / +27%，观感像液体但不再夸张畸形。
+- 拖尾弹簧会话边界重置更稳（动画类型切换或帧间隔 >180ms 重置），不再把上一段的余势带进下一段。
+- 变形只作用于「应用 ↔ 桌面图标」飞行（`OPEN_FROM_HOME / CLOSE_TO_HOME / CLOSE_TO_HOME_CENTER /
+  CLOSE_TO_DRAG / CLOSE_FROM_FEED / OPEN_FROM_ELEMENT`），最近任务等其它动画保持原厂形状。
+
 ## [1.0.0-beta.1] - 2026-12-16
 
 首个公开测试版：面向 HyperOS 3（Android 16）的 libxposed API 102 系统手势动画调校模块。

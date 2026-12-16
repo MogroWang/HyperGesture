@@ -39,6 +39,7 @@ public final class ConfigProvider extends ContentProvider {
                 return b;
             }
             SharedPreferences sp = ctx.getSharedPreferences(Prefs.GROUP, Context.MODE_PRIVATE);
+            Prefs.migrate(sp);
             b.putBoolean(Prefs.K_ENABLED, sp.getBoolean(Prefs.K_ENABLED, true));
             b.putInt(Prefs.K_PRESET, sp.getInt(Prefs.K_PRESET, Prefs.PRESET_STOCK));
             b.putFloat(Prefs.K_RESPONSE_SCALE, sp.getFloat(Prefs.K_RESPONSE_SCALE, Prefs.DEF_RESPONSE_SCALE));

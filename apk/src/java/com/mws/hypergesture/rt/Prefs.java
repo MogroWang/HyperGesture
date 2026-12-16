@@ -44,6 +44,9 @@ public final class Prefs {
     public static final String K_SCOPE_DRAG = "scope_drag";
     public static final String K_VERBOSE = "verbose";
     public static final String K_DYNAMIC_COLOR = "dynamic_color";
+    /** 配置语义版本：2 起响应倍率 = 速度倍率（越大越快，response = base / scale）。 */
+    public static final String K_SCHEMA = "schema";
+    public static final int SCHEMA = 2;
 
     /** 重启请求（毫秒，wall clock）：注入进程的轮询线程看到比自己装入时刻新的请求就自己退出。 */
     public static final String K_RESTART = "restart_request";
@@ -67,20 +70,20 @@ public final class Prefs {
      *
      * <ul>
      *   <li>原厂：全部 1.0 / 0，严格透传，模块不碰任何动画参数。</li>
-     *   <li>跟手：response 缩到 0.72，弹簧更快收敛，阻尼略增，落位干脆不拖尾。</li>
-     *   <li>弹性：阻尼覆盖 0.72（欠阻尼），尺寸、圆角与位置在落位时过冲回弹；30% 变形拉伸 + 15% 拖尾。</li>
-     *   <li>柔和：response 放到 1.25，整体更慢更缓，附带 15% 变形拉伸与 1.2× 背景模糊。</li>
+     *   <li>跟手：响应倍率 1.40（速度 ×1.4，response 0.72×），弹簧更快收敛，阻尼略增，落位干脆不拖尾。</li>
+     *   <li>弹性：响应 1.18，阻尼覆盖 0.72（欠阻尼），尺寸、圆角与位置在落位时过冲回弹；30% 变形拉伸 + 15% 拖尾。</li>
+     *   <li>柔和：响应倍率 0.80（更慢更缓），附带 15% 变形拉伸与 1.2× 背景模糊。</li>
      *   <li>iOS 26：绝对弹簧组（关闭 位置 0.83/0.50 · 尺寸 0.84/0.55 · 形状 1.10/0.40；打开临界阻尼 ~0.30），
      *       45% 变形拉伸 + 32% 流体拖尾 + 1.1× 模糊。参数取自 NothingKit 对 iOS 26 的研究。</li>
      *   <li>Liquid：Liquid Glass 风格果冻（|k|≈250–300，ζ 0.62–0.76），60% 变形拉伸 + 45% 拖尾。</li>
      * </ul>
      */
     public static final float[][] PRESET_VALUES = {
-            // resp, dampScale, override, stretch, blur, lag, profile
+            // resp(速度倍率), dampScale, override, stretch, blur, lag, profile
             {1.00f, 1.00f, 0.00f, 0.00f, 1.00f, 0.00f, 0f},
-            {0.72f, 1.05f, 0.00f, 0.00f, 1.00f, 0.00f, 0f},
-            {0.85f, 1.00f, 0.72f, 0.30f, 1.10f, 0.15f, 0f},
-            {1.25f, 1.00f, 0.00f, 0.15f, 1.20f, 0.00f, 0f},
+            {1.40f, 1.05f, 0.00f, 0.00f, 1.00f, 0.00f, 0f},
+            {1.18f, 1.00f, 0.72f, 0.30f, 1.10f, 0.15f, 0f},
+            {0.80f, 1.00f, 0.00f, 0.15f, 1.20f, 0.00f, 0f},
             {1.00f, 1.00f, 0.00f, 0.45f, 1.10f, 0.32f, 1f},
             {1.00f, 1.00f, 0.00f, 0.60f, 1.15f, 0.45f, 2f},
     };
@@ -176,9 +179,36 @@ public final class Prefs {
         return p;
     }
 
-    /** 整体速度：> 1 更快（response 变小）。范围 0.3–1.8。仅倍率模式使用。 */
+    /**
+     * 旧配置迁移（幂等，读写 SharedPreferences 的两个进程都可以调用）。
+     *
+     * <p>1.0.0-beta.1 的「响应倍率」是时间倍率（越小越快，response = base × scale）；从
+     * beta.2 起改为速度倍率（越大越快，response = base / scale）。旧数据只需把倍率取倒数，
+     * 跟手/弹性/柔和的预设值也随之换算成 1/0.72、1/0.85、1/1.25。
+     */
+    public static void migrate(SharedPreferences sp) {
+        if (sp == null) {
+            return;
+        }
+        try {
+            if (sp.getInt(K_SCHEMA, 1) >= SCHEMA) {
+                return;
+            }
+            SharedPreferences.Editor e = sp.edit();
+            if (sp.contains(K_RESPONSE_SCALE)) {
+                float old = sp.getFloat(K_RESPONSE_SCALE, 1.0f);
+                if (old > 0.05f) {
+                    e.putFloat(K_RESPONSE_SCALE, clamp(1f / old, 0.4f, 1.8f));
+                }
+            }
+            e.putInt(K_SCHEMA, SCHEMA).apply();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** 整体速度：> 1 更快（response 变小）。范围 0.4–1.8。仅倍率模式使用。 */
     public float responseScale() {
-        return clamp(flt(K_RESPONSE_SCALE, DEF_RESPONSE_SCALE), 0.3f, 1.8f);
+        return clamp(flt(K_RESPONSE_SCALE, DEF_RESPONSE_SCALE), 0.40f, 1.80f);
     }
 
     /** 阻尼倍率：与系统原阻尼比相乘。范围 0.5–1.6。仅倍率模式使用。 */
@@ -295,6 +325,7 @@ public final class Prefs {
         }
         float[] v = PRESET_VALUES[preset];
         sp.edit()
+                .putInt(K_SCHEMA, SCHEMA)
                 .putInt(K_PRESET, preset)
                 .putFloat(K_RESPONSE_SCALE, v[0])
                 .putFloat(K_DAMPING_SCALE, v[1])
@@ -312,6 +343,7 @@ public final class Prefs {
             return;
         }
         sp.edit()
+                .putInt(K_SCHEMA, SCHEMA)
                 .putInt(K_PRESET, PRESET_STOCK)
                 .putFloat(K_RESPONSE_SCALE, DEF_RESPONSE_SCALE)
                 .putFloat(K_DAMPING_SCALE, DEF_DAMPING_SCALE)
