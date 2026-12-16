@@ -1,5 +1,9 @@
 # HyperGesture
 
+<p align="center">
+  <img src="brand/hypergesture_text_white.svg" width="520" alt="HyperGesture">
+</p>
+
 [![build](https://github.com/MogroWang/HyperGesture/actions/workflows/build.yml/badge.svg)](https://github.com/MogroWang/HyperGesture/actions/workflows/build.yml)
 
 面向 **HyperOS 3（Android 16）** 的 LSPosed 模块（**libxposed API 102**），用来调整系统手势动画：
