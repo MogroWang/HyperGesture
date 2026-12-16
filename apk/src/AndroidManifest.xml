@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.mws.hypergesture">
+
+    <!-- HyperOS 3 基于 Android 16（API 36）；保底 Android 15（API 35）与 14（API 34） -->
+    <uses-sdk
+        android:minSdkVersion="34"
+        android:targetSdkVersion="36" />
+
+    <application
+        android:allowBackup="false"
+        android:description="@string/xposed_description"
+        android:icon="@drawable/ic_launcher"
+        android:label="@string/app_name"
+        android:supportsRtl="true"
+        android:theme="@style/HyperGestureTheme">
+
+        <activity
+            android:name=".ui.SettingsActivity"
+            android:exported="true"
+            android:label="@string/app_name">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!--
+          注入进程读配置的只读通道：与设置页同一个进程、同一份 hypergesture SharedPreferences。
+          导出但只认 call("get")，没有写入口（见 rt/ConfigProvider）。
+        -->
+        <provider
+            android:name=".rt.ConfigProvider"
+            android:authorities="com.mws.hypergesture.config"
+            android:exported="true" />
+
+    </application>
+</manifest>

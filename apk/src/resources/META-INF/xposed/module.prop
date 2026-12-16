@@ -1,0 +1,5 @@
+# libxposed 模块元数据（Java Properties 格式）
+minApiVersion=102
+targetApiVersion=102
+# 作用域固定：只允许系统桌面（com.miui.home，含 :recents 子进程）
+staticScope=true

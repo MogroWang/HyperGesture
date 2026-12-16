@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">HyperGesture</string>
+    <string name="xposed_description">调整 HyperOS 3 手势动画：弹簧手感、窗口变形的拉伸与圆角、手势背景模糊，全部可在设置里开关和调参。需要 LSPosed / Vector（libxposed API 102），作用域为系统桌面（com.miui.home）。</string>
+</resources>

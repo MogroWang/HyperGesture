@@ -1,0 +1,8 @@
+out/
+.workbuddy/
+.gradle/
+.idea/
+*.iml
+local.properties
+.DS_Store
+*.idsig
